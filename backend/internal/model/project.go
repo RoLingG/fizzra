@@ -140,11 +140,12 @@ type Analysis struct {
 
 // 分析状态取值
 const (
-	StatusPending  = "pending"
-	StatusRunning  = "running"
-	StatusSuccess  = "success"
-	StatusFailed   = "failed"
-	StatusCanceled = "canceled"
+	StatusPending   = "pending"
+	StatusRunning   = "running"
+	StatusCanceling = "canceling"
+	StatusSuccess   = "success"
+	StatusFailed    = "failed"
+	StatusCanceled  = "canceled"
 )
 
 // 分析触发方式取值

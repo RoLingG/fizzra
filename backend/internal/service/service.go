@@ -21,6 +21,7 @@ import (
 	"github.com/rolingg/fizzra/backend/internal/quality"
 	"github.com/rolingg/fizzra/backend/internal/report"
 	"github.com/rolingg/fizzra/backend/internal/store"
+	"github.com/rolingg/fizzra/backend/internal/task"
 )
 
 // ErrNotFound 在此转出，handler 因此不必导入 store 包就能把它映射成 404
@@ -48,7 +49,7 @@ type Service struct {
 
 // Enqueuer 把一次分析提交到任务队列
 type Enqueuer interface {
-	Enqueue(analysisID string) error
+	Enqueue(analysisID, projectID string) error
 	// Running 报告有多少任务在执行中，供系统接口使用
 	Running() int
 	// Cancel 中止一次正在执行的分析
@@ -559,11 +560,15 @@ func (s *Service) StartAnalysis(ctx context.Context, in StartAnalysisInput) (*mo
 	if s.Enqueuer == nil {
 		return nil, fmt.Errorf("no task queue configured")
 	}
-	if err := s.Enqueuer.Enqueue(analysis.ID); err != nil {
+	if err := s.Enqueuer.Enqueue(analysis.ID, project.ID); err != nil {
 		// 把记录标为失败，而不是让它永远停在待处理
 		analysis.Status = model.StatusFailed
 		analysis.Error = "failed to enqueue: " + err.Error()
 		_ = s.Data.Analyses().Update(analysis)
+		// 同一项目已有扫描属于状态冲突，映射成 409
+		if errors.Is(err, task.ErrProjectBusy) {
+			return nil, fmt.Errorf("%w: %s", ErrConflict, err.Error())
+		}
 		return nil, fmt.Errorf("enqueue analysis: %w", err)
 	}
 
@@ -584,6 +589,8 @@ func (s *Service) RunAnalysis(ctx context.Context, analysisID string) error {
 //
 // 只有已经跑起来的才能停。排队中的任务取消不了，因为它的执行上下文还没建出来，
 // 这种情况返回 ErrInvalid 让调用方知道状态没变
+//
+// 取消信号发出后状态先落库成 canceling，分析器真正退出时引擎再改成 canceled。
 func (s *Service) CancelAnalysis(ctx context.Context, id string) error {
 	// 调用方已经断开时不必再取消，省一次查询
 	if err := ctx.Err(); err != nil {
@@ -594,11 +601,21 @@ func (s *Service) CancelAnalysis(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	if analysis.Status == model.StatusCanceling {
+		// 已经取消过，重复请求视为成功，前端不必因此报错
+		return nil
+	}
 	if analysis.Status != model.StatusRunning && analysis.Status != model.StatusPending {
 		return fmt.Errorf("%w: analysis is %s, nothing to cancel", ErrInvalid, analysis.Status)
 	}
+
 	if s.Enqueuer == nil || !s.Enqueuer.Cancel(id) {
 		return fmt.Errorf("%w: analysis %s is queued but not running yet", ErrInvalid, id)
+	}
+
+	analysis.Status = model.StatusCanceling
+	if err := s.Data.Analyses().Update(analysis); err != nil {
+		s.Log.Warn("could not persist canceling state", "id", id, "err", err)
 	}
 	s.Log.Info("analysis canceled", "id", id)
 	return nil

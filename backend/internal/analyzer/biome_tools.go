@@ -135,7 +135,7 @@ func (a *BiomeAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		"--formatter-enabled=false",
 		// assist 动作是给编辑器用的小便利（排序导入、应用安全修复），也不算
 		// 发现
-		"--assist-enabled=false",
+		"--assists-enabled=false",
 		".",
 	)
 
@@ -203,7 +203,7 @@ func biomeFindings(report biomeReport, actx *Context, analyzerName string) (issu
 		// CSS 走同一趟 lint，css 开关可以关掉它
 		//
 		// 在这里过滤而不是在命令里，因为没有 --css-linter-enabled=false，
-		// Biome 的 --formatter-enabled 和 --assist-enabled 没有对应的 linter 语言
+		// Biome 的 --formatter-enabled 和 --assists-enabled 没有对应的 linter 语言
 		// 开关。这种过滤是安全的，不像 .vue 那种情况，因为这些诊断说的是它们所指
 		// 的那个文件本身，而不是某个未被解析的块
 		if !lintCSS && isStylePath(d.Location.Path) {

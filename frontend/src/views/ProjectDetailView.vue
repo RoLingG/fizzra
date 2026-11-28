@@ -96,11 +96,31 @@ const history = computed(() => overview.value?.history ?? [])
 const trend = computed<TrendPoint[]>(() => overview.value?.trend ?? [])
 const metrics = computed(() => latest.value?.metrics ?? null)
 
-/** 最新一次分析处于 pending 或 running 时，扫描尚未结束 */
-const inFlight = computed(() => {
-  const newest = history.value[0]
-  return newest != null && (newest.status === 'pending' || newest.status === 'running')
+/** 界面只列前 8 个重复块，这里算出没显示的部分，含后端在 20 条处的截断 */
+const DUPLICATE_SHOWN = 8
+
+/** 检出的重复块总数，优先用后端给的完整计数 */
+const duplicateTotal = computed(() => {
+  const m = metrics.value
+  if (!m) return 0
+  return m.duplicateBlockTotal ?? m.duplicateBlocks?.length ?? 0
 })
+
+const hiddenDuplicateCount = computed(() => Math.max(0, duplicateTotal.value - DUPLICATE_SHOWN))
+
+/** 最新一次分析处于 pending 或 running 时，扫描尚未结束 */
+const inFlightAnalysis = computed(() => {
+  const newest = history.value[0]
+  if (newest == null) return null
+  return newest.status === 'pending' || newest.status === 'running' || newest.status === 'canceling'
+    ? newest
+    : null
+})
+
+const inFlight = computed(() => inFlightAnalysis.value != null)
+
+/** 取消信号已发出、后端还在等分析器退出。状态来自后端，切走再回来也能读到 */
+const canceling = computed(() => inFlightAnalysis.value?.status === 'canceling')
 
 /** 正在导出报告的扫描 id，用于只在该行显示加载状态 */
 const exportingId = ref('')
@@ -132,6 +152,9 @@ function incompleteTooltip(row: Analysis): string {
 
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let pollAttempts = 0
+
+/** 这次取消请求还在路上。后端状态落库前用它挡住重复点击，落库后由 canceling 接管 */
+const cancelPending = ref(false)
 
 async function load(showSpinner = true) {
   if (showSpinner) loading.value = true
@@ -177,22 +200,23 @@ watch(inFlight, (running) => {
   if (running) {
     pollAttempts = 0
     schedulePoll()
-  } else {
-    clearTimeout(pollTimer)
+    return
   }
+  clearTimeout(pollTimer)
 })
 
 watch(
   () => props.id,
   () => {
     pollAttempts = 0
+    cancelPending.value = false
     load()
   },
 )
 
 // 缺工具时先预检，由用户决定安装还是仍然扫描。预检失败不阻断扫描
 async function startScan() {
-  if (scanning.value) return
+  if (scanning.value || inFlight.value) return
   scanning.value = true
   try {
     let blocked: BlockedAnalyzer[] = []
@@ -227,6 +251,25 @@ async function runScan() {
     reportError(error, t('errors.startScan'))
   } finally {
     scanning.value = false
+  }
+}
+
+/** 清掉某个项目的取消中标记与兜底计时器 */
+/** 中止正在进行的扫描，与项目列表页同一个接口 */
+async function cancelRunning() {
+  const id = inFlightAnalysis.value?.id
+  if (!id || cancelPending.value) return
+
+  // 挡住「请求返回前」这段重复点击。落库后 canceling 由后端状态接管
+  cancelPending.value = true
+  try {
+    await analysisApi.cancel(id)
+    ElMessage.success(t('project.scanCanceled'))
+    await load(false)
+  } catch (error) {
+    reportError(error, t('errors.cancelScan'))
+  } finally {
+    cancelPending.value = false
   }
 }
 
@@ -375,14 +418,23 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
           </div>
         </div>
         <div class="hero-actions">
-          <el-button :icon="'Refresh'" :loading="scanning" @click="startScan">
+          <!-- 扫描中给的是取消而不是禁用：与项目列表页一致，用户想停下时不必换页面 -->
+          <el-button
+            v-if="inFlight"
+            :icon="'Close'"
+            :loading="canceling || cancelPending"
+            :disabled="canceling || cancelPending"
+            @click="cancelRunning"
+          >
+            {{ canceling || cancelPending ? t('project.canceling') : t('project.cancelScan') }}
+          </el-button>
+          <el-button v-else :icon="'Refresh'" :loading="scanning" @click="startScan">
             {{ scanning ? t('project.queuing') : t('project.scanNow') }}
           </el-button>
         </div>
       </header>
 
-      <!-- 扫描失败排在一切之前：下面所有面板显示的都是「没有数据」，不先说明
-           原因的话读者会以为项目从来没扫过 -->
+      <!-- 扫描失败排在一切之前：下面所有面板显示的都是「没有数据」，不先说明原因的话读者会以为项目从来没扫过 -->
       <aside v-if="lastFailed" class="notice notice-danger" v-reveal>
         <span class="notice-mark" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="16" height="16">
@@ -577,8 +629,8 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
           :label="t('project.statDuplication')"
           :value="metrics ? formatPercent(metrics.duplication) : t('common.none')"
           :hint="
-            metrics?.duplicateBlocks?.length
-              ? t('project.hintCloneGroups', { count: metrics.duplicateBlocks.length })
+            duplicateTotal
+              ? t('project.hintCloneGroups', { count: duplicateTotal })
               : t('project.hintNoClones')
           "
         />
@@ -877,15 +929,19 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
             >
               <h3 class="section-title">{{ t('project.duplicatedBlocks') }}</h3>
               <p class="muted sub">
-                {{ t('project.duplicatedBlocksSub', { lines: metrics.duplicateBlocks[0]?.lines ?? 12 }) }}
+                {{ t('project.duplicatedBlocksSub') }}
               </p>
-              <div v-for="(block, index) in metrics.duplicateBlocks.slice(0, 8)" :key="index" class="clone">
+              <div v-for="(block, index) in metrics.duplicateBlocks.slice(0, DUPLICATE_SHOWN)" :key="index" class="clone">
                 <div class="clone-head">
                   <strong>{{ t('project.linesCount', { count: block.lines }) }}</strong>
                   <span class="muted">{{ (block.files ?? []).join(' · ') }}</span>
                 </div>
                 <CodeBlock class="clone-body" :code="block.snippet" :path="block.files?.[0]" />
               </div>
+              <!-- 只列前 8 个，其余不展 -->
+              <p v-if="hiddenDuplicateCount > 0" class="muted sub">
+                {{ t('project.duplicatedBlocksMore', { count: hiddenDuplicateCount }) }}
+              </p>
             </section>
           </div>
         </el-tab-pane>

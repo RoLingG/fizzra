@@ -22,10 +22,19 @@ type Runner interface {
 	RunAnalysis(ctx context.Context, analysisID string) error
 }
 
+// task 队列里的一条任务
+//
+// 带上 ProjectID 是为了在入队时拒绝同一项目的第二个扫描：
+// 两次并发扫描会各写一套问题记录，界面只显示其中一次，用户看不到另一份
+type task struct {
+	AnalysisID string
+	ProjectID  string
+}
+
 // Queue  API 层使用的队列契约
 type Queue interface {
-	// Enqueue 把一次分析排入执行队列
-	Enqueue(analysisID string) error
+	// Enqueue 把一次分析排入执行队列，同一项目已有任务时返回 ErrProjectBusy
+	Enqueue(analysisID, projectID string) error
 	// Running 报告有多少任务在等待或执行中
 	Running() int
 	// Start 开始处理并立即返回
@@ -45,7 +54,7 @@ type MemoryQueue struct {
 	log      *slog.Logger
 	runner   Runner
 	data     store.Data
-	tasks    chan string
+	tasks    chan task
 	running  atomic.Int64
 	enqueued atomic.Int64
 	done     atomic.Int64
@@ -58,9 +67,11 @@ type MemoryQueue struct {
 	// stopRun 停止时取消 worker 的运行 ctx，正在跑的分析随之退出
 	stopRun context.CancelFunc
 
-	// mu 保护 cancels。用户取消与 worker 完成可能同时发生
+	// mu 保护 cancels 与 active，用户取消、入队与 worker 完成可能同时发生
 	mu      sync.Mutex
 	cancels map[string]context.CancelFunc
+	// active 记录每个项目正在排队或执行的分析，用于拒绝重复扫描
+	active map[string]string
 }
 
 // Config 用于调整队列
@@ -98,9 +109,10 @@ func NewMemoryQueue(cfg Config, runner Runner, data store.Data, log *slog.Logger
 		log:     log,
 		runner:  runner,
 		data:    data,
-		tasks:   make(chan string, cfg.BufferSize),
+		tasks:   make(chan task, cfg.BufferSize),
 		stopCh:  make(chan struct{}),
 		cancels: map[string]context.CancelFunc{},
+		active:  map[string]string{},
 	}
 }
 
@@ -125,22 +137,45 @@ func (q *MemoryQueue) Start(ctx context.Context) {
 	})
 }
 
-// Enqueue 提交一个分析 ID
-func (q *MemoryQueue) Enqueue(analysisID string) error {
+// ErrProjectBusy 同一项目已有扫描在排队或执行
+var ErrProjectBusy = errors.New("a scan is already running for this project")
+
+// Enqueue 提交一个分析
+//
+// 同一项目只允许一个任务在队列里：两次并发扫描各写一套问题记录，
+// 界面只显示其中一次，另一份结果用户看不到也没法取消
+func (q *MemoryQueue) Enqueue(analysisID, projectID string) error {
 	select {
 	case <-q.stopCh:
 		return errors.New("task queue is shutting down")
 	default:
 	}
 
+	q.mu.Lock()
+	if existing, ok := q.active[projectID]; ok {
+		q.mu.Unlock()
+		return fmt.Errorf("%w (analysis %s)", ErrProjectBusy, existing)
+	}
+	q.active[projectID] = analysisID
+	q.mu.Unlock()
+
+	// 入队失败要撤回占位，否则这个项目再也提交不了任务
+	release := func() {
+		q.mu.Lock()
+		delete(q.active, projectID)
+		q.mu.Unlock()
+	}
+
 	select {
-	case q.tasks <- analysisID:
+	case q.tasks <- task{AnalysisID: analysisID, ProjectID: projectID}:
 		q.enqueued.Add(1)
-		q.log.Debug("task enqueued", "analysis", analysisID, "depth", len(q.tasks))
+		q.log.Debug("task enqueued", "analysis", analysisID, "project", projectID, "depth", len(q.tasks))
 		return nil
 	case <-time.After(q.cfg.EnqueueTimeout):
+		release()
 		return fmt.Errorf("task queue is full (%d pending); wait for running analyses to finish", len(q.tasks))
 	case <-q.stopCh:
+		release()
 		return errors.New("task queue is shutting down")
 	}
 }
@@ -211,11 +246,11 @@ func (q *MemoryQueue) Stop(ctx context.Context) error {
 //
 // 不标回 pending，那在界面上等于「扫描中」，详情页会等一个永远不会开始的扫描
 func (q *MemoryQueue) abandonQueued() {
-	var stranded []string
+	var stranded []task
 	for drained := false; !drained; {
 		select {
-		case id := <-q.tasks:
-			stranded = append(stranded, id)
+		case t := <-q.tasks:
+			stranded = append(stranded, t)
 		default:
 			drained = true
 		}
@@ -224,14 +259,15 @@ func (q *MemoryQueue) abandonQueued() {
 		return
 	}
 
-	for _, id := range stranded {
-		analysis, err := q.data.Analyses().Get(id)
+	for _, t := range stranded {
+		analysis, err := q.data.Analyses().Get(t.AnalysisID)
 		if err != nil {
-			q.log.Warn("cannot mark queued analysis as abandoned", "analysis", id, "err", err)
+			q.log.Warn("cannot mark queued analysis as abandoned", "analysis", t.AnalysisID, "err", err)
 			continue
 		}
 		// 排空与写入之间跑完的分析是 success，不能改回失败
-		if analysis.Status != model.StatusPending && analysis.Status != model.StatusRunning {
+		if analysis.Status != model.StatusPending && analysis.Status != model.StatusRunning &&
+			analysis.Status != model.StatusCanceling {
 			continue
 		}
 		analysis.Status = model.StatusFailed
@@ -239,7 +275,7 @@ func (q *MemoryQueue) abandonQueued() {
 		now := time.Now()
 		analysis.FinishedAt = &now
 		if err := q.data.Analyses().Update(analysis); err != nil {
-			q.log.Warn("cannot mark queued analysis as abandoned", "analysis", id, "err", err)
+			q.log.Warn("cannot mark queued analysis as abandoned", "analysis", t.AnalysisID, "err", err)
 		}
 	}
 	q.log.Info("abandoned queued analyses at shutdown", "count", len(stranded))
@@ -255,8 +291,13 @@ func (q *MemoryQueue) worker(ctx context.Context, id int) {
 		select {
 		case <-q.stopCh:
 			return
-		case analysisID := <-q.tasks:
-			q.runOne(ctx, id, analysisID)
+		case t := <-q.tasks:
+			q.runOne(ctx, id, t.AnalysisID)
+
+			// 无论成功、失败还是 panic，都要腾出项目占位，否则这个项目再也提交不了
+			q.mu.Lock()
+			delete(q.active, t.ProjectID)
+			q.mu.Unlock()
 
 			// 刚跑完的这一轮结束后再看一次停止信号，避免关掉之后又取下一个
 			select {
@@ -350,7 +391,8 @@ func (q *MemoryQueue) annotateInterrupted() {
 	}
 	for i := range recent {
 		a := recent[i]
-		if a.Status != model.StatusPending && a.Status != model.StatusRunning {
+		if a.Status != model.StatusPending && a.Status != model.StatusRunning &&
+			a.Status != model.StatusCanceling {
 			continue
 		}
 		a.Status = model.StatusFailed
@@ -374,7 +416,8 @@ func (q *MemoryQueue) clearOrphans() {
 	var cleared int
 	for i := range recent {
 		a := recent[i]
-		if a.Status != model.StatusRunning && a.Status != model.StatusPending {
+		if a.Status != model.StatusRunning && a.Status != model.StatusPending &&
+			a.Status != model.StatusCanceling {
 			continue
 		}
 		a.Status = model.StatusFailed

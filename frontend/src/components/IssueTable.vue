@@ -236,7 +236,7 @@ async function ignore(issue: Issue) {
       type: 'warning',
     })
   } catch {
-    // 用户取消确认
+    return
   }
   await setStatus(issue, 'ignored')
 }

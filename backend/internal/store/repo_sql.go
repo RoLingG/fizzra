@@ -188,10 +188,13 @@ func (r *analysisRepo) LatestForProject(projectID string) (*model.Analysis, erro
 	return &a, nil
 }
 
+// InFlightForProject 返回项目正在进行中的分析
+//
+// canceling 也算在内，取消信号已发出但分析器还没退出，此时再发起扫描仍会撞上同一个项目，队列层也会拒绝
 func (r *analysisRepo) InFlightForProject(projectID string) (*model.Analysis, error) {
 	var a model.Analysis
 	err := r.db.Where("project_id = ? AND status IN ?", projectID,
-		[]string{model.StatusPending, model.StatusRunning}).
+		[]string{model.StatusPending, model.StatusRunning, model.StatusCanceling}).
 		Order("created_at DESC").First(&a).Error
 	if err != nil {
 		return nil, translateError(err)

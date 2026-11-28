@@ -33,7 +33,7 @@ type MetricsAnalyzer struct {
 	functionLengthThreshold int
 	// paramThreshold 函数被上报的参数个数下限
 	paramThreshold int
-	// duplicateLineThreshold 算作克隆的最小块行数
+	// duplicateLineThreshold 算作重复代码块的最小行数
 	duplicateLineThreshold int
 
 	// snapshot 保存最近一次运行的指标。分析器每次分析都会新建实例，所以它不会在
@@ -248,7 +248,7 @@ func (a *MetricsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	}
 
 	// 重复度需要全项目视角，所以放在逐文件那趟之后运行
-	dupPercent, dupBlocks, dupIssues := a.detectDuplication(actx)
+	dupPercent, dupBlocks, dupTotal, dupIssues := a.detectDuplication(actx)
 	issues = append(issues, dupIssues...)
 
 	coverage, covIssue := a.detectCoverage(actx)
@@ -257,20 +257,21 @@ func (a *MetricsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	}
 
 	metrics := MetricsSnapshot{
-		Files:            len(sourceFiles),
-		Lines:            totalLines,
-		CodeLines:        codeLines,
-		CommentLines:     commentLines,
-		BlankLines:       blankLines,
-		Functions:        len(functions),
-		ComplexFunctions: topComplex(functions, a.complexityThreshold, 25),
-		LongFunctions:    topLong(functions, a.functionLengthThreshold, 25),
-		Duplication:      dupPercent,
-		DuplicateBlocks:  dupBlocks,
-		Coverage:         coverage,
-		TestFiles:        testFiles,
-		TestFunctions:    testFunctions,
-		LargestFiles:     topFilesBySize(fileSizes, 20),
+		Files:               len(sourceFiles),
+		Lines:               totalLines,
+		CodeLines:           codeLines,
+		CommentLines:        commentLines,
+		BlankLines:          blankLines,
+		Functions:           len(functions),
+		ComplexFunctions:    topComplex(functions, a.complexityThreshold, 25),
+		LongFunctions:       topLong(functions, a.functionLengthThreshold, 25),
+		Duplication:         dupPercent,
+		DuplicateBlocks:     dupBlocks,
+		DuplicateBlockTotal: dupTotal,
+		Coverage:            coverage,
+		TestFiles:           testFiles,
+		TestFunctions:       testFunctions,
+		LargestFiles:        topFilesBySize(fileSizes, 20),
 	}
 	metrics.AvgComplexity, metrics.MaxComplexity = complexityStats(functions)
 
@@ -299,8 +300,10 @@ type MetricsSnapshot struct {
 	ComplexFunctions []ComplexFunction `json:"complexFunctions"`
 	LongFunctions    []ComplexFunction `json:"longFunctions"`
 
-	Duplication     float64          `json:"duplication"`
-	DuplicateBlocks []DuplicateBlock `json:"duplicateBlocks"`
+	// DuplicateBlockTotal 检出的重复块总数，可能大于 DuplicateBlocks 的长度
+	DuplicateBlockTotal int              `json:"duplicateBlockTotal"`
+	Duplication         float64          `json:"duplication"`
+	DuplicateBlocks     []DuplicateBlock `json:"duplicateBlocks"`
 
 	Coverage float64 `json:"coverage"`
 
@@ -335,6 +338,26 @@ type DuplicateBlock struct {
 	Tokens  int      `json:"tokens"`
 	Files   []string `json:"files"`
 	Snippet string   `json:"snippet"`
+
+	// starts 是这段重复每一处的当前位置，只用于合并相邻窗口，不导出
+	starts []blockOccurrence
+}
+
+// shiftsByOne 报告 prev 的每一处是否都比 cur 少一行
+//
+// 同一段重复代码的相邻窗口，在所有文件里的起始行都只差 1；两段互不相干的重复
+// 不会在全部文件上同步平移。据此区分「同一段重复的延续」和「碰巧落在同一组
+// 文件里的另一段重复」
+func shiftsByOne(prev, cur []blockOccurrence) bool {
+	if len(prev) != len(cur) || len(prev) == 0 {
+		return false
+	}
+	for i := range prev {
+		if prev[i].file != cur[i].file || cur[i].line != prev[i].line+1 {
+			return false
+		}
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -462,14 +485,14 @@ func topLong(fns []ComplexFunction, threshold, limit int) []ComplexFunction {
 // 这是经典的「对归一化后的行做 Rabin-Karp」，把空白和注释归一化掉，对每个 N 行
 // 的窗口取哈希，再把哈希相同的窗口归为一组。复杂度是行数的 O(n)，这才让它能在
 // 一次扫描里跑完整个仓库
-func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []DuplicateBlock, []Issue) {
+func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []DuplicateBlock, int, []Issue) {
 	const window = 12
 
 	// 哈希到出现位置（文件加起始行）的映射
 	occurrences := map[string][]blockOccurrence{}
 	normalizedByFile := map[string][]string{}
-	// rawByFile 保留未归一化的原始行，只用于生成展示用的代码片段。归一化会去掉
-	// 缩进、空行和注释，下标与原始行并不对应，所以片段必须另取
+	// rawByFile 保留未归一化的原始行，只用于生成展示用的代码片段。
+	// 归一化会去掉缩进、空行和注释，下标与原始行并不对应，所以片段必须另取
 	rawByFile := map[string][]string{}
 	// normToRaw 记录每行归一化结果在原始文件中的行号
 	normToRaw := map[string][]int{}
@@ -506,21 +529,29 @@ func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []Duplicate
 	}
 	slices.Sort(duplicateHashes)
 
-	// 把相邻的重复窗口合并成最大块并去掉重叠，这样一个 100 行的克隆是一条发现
-	// 而不是 89 条
+	// 把相邻的重复窗口合并成最大块并去掉重叠
+	//
+	// 判断「同一个重复」的依据是所有出现位置同时下移一行，同一段代码的相邻窗口
+	// 在每个文件里都只差 1 行，不相关的重复不会整体平移。
+	// 只看文件列表会把同一个文件里不相邻的两段重复错并成一条
 	seen := map[string]bool{}
-	var blocks []DuplicateBlock
 	duplicatedLines := map[string]map[int]bool{}
 
+	// 先把所有窗口按首个出现位置排好序，再顺序合并。
+	// 哈希顺序是随机的，相邻两行的窗口不排在一起就认不出是同一段代码
+	type dupWindow struct {
+		occ []blockOccurrence
+		key string
+	}
+	var windows []dupWindow
 	for _, h := range duplicateHashes {
 		occ := occurrences[h]
 		for _, o := range occ {
-			key := fmt.Sprintf("%s:%d", o.file, o.line)
-			if seen[key] {
+			mark := fmt.Sprintf("%s:%d", o.file, o.line)
+			if seen[mark] {
 				continue
 			}
-			seen[key] = true
-
+			seen[mark] = true
 			if duplicatedLines[o.file] == nil {
 				duplicatedLines[o.file] = map[int]bool{}
 			}
@@ -528,8 +559,13 @@ func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []Duplicate
 				duplicatedLines[o.file][o.line+i] = true
 			}
 		}
+		windows = append(windows, dupWindow{occ: occ, key: fmt.Sprintf("%s:%d", occ[0].file, occ[0].line)})
+	}
+	slices.SortFunc(windows, func(a, b dupWindow) int { return strings.Compare(a.key, b.key) })
 
-		// 为界面记下一个代表性块
+	var blocks []DuplicateBlock
+	for _, w := range windows {
+		occ := w.occ
 		files := map[string]bool{}
 		for _, o := range occ {
 			files[o.file] = true
@@ -543,6 +579,21 @@ func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []Duplicate
 		}
 		slices.Sort(fileList)
 
+		// 这个窗口若是某个已有块向后延伸的一行，并入并拉长，否则另起一块
+		extended := false
+		for i := range blocks {
+			b := &blocks[i]
+			if slices.Equal(b.Files, fileList) && shiftsByOne(b.starts, occ) {
+				b.Lines++
+				b.starts = occ
+				extended = true
+				break
+			}
+		}
+		if extended {
+			continue
+		}
+
 		snippet := ""
 		if lines := normalizedByFile[occ[0].file]; occ[0].line-1 < len(lines) {
 			end := min(occ[0].line-1+window, len(lines))
@@ -553,17 +604,20 @@ func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []Duplicate
 			Lines:   window,
 			Files:   fileList,
 			Snippet: snippet,
+			starts:  occ,
 		})
 	}
 
-	// 先按涉及范围再按大小排序，影响最大的克隆排在前面
+	// 先按涉及范围再按大小排序，影响最大的重复块排在前面
 	sort.Slice(blocks, func(i, j int) bool {
 		if len(blocks[i].Files) != len(blocks[j].Files) {
 			return len(blocks[i].Files) > len(blocks[j].Files)
 		}
 		return blocks[i].Lines > blocks[j].Lines
 	})
-	if len(blocks) > 20 {
+	// 截断前记下总数，界面据此说明还有多少没显示
+	dupTotal := len(blocks)
+	if dupTotal > 20 {
 		blocks = blocks[:20]
 	}
 
@@ -595,7 +649,7 @@ func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []Duplicate
 			Column:   0,
 		})
 	}
-	return percent, blocks, issues
+	return percent, blocks, dupTotal, issues
 }
 
 type blockOccurrence struct {
@@ -603,7 +657,7 @@ type blockOccurrence struct {
 	line int
 }
 
-// normalizeForDuplication 去掉注释、空行和缩进，让格式差异不至于掩盖克隆
+// normalizeForDuplication 去掉注释、空行和缩进，让格式差异不至于掩盖重复
 //
 // 第二个返回值是每行归一化结果对应的原始行号（从 0 开始），生成展示片段时要用，
 // 因为归一化后的行与原始行不再一一对应
@@ -626,7 +680,7 @@ func normalizeForDuplication(src string) ([]string, []int) {
 		if line == "" {
 			continue
 		}
-		// 去掉行尾注释（粗糙但有效，字符串字面量里出现 // 的情况罕见，对克隆检测
+		// 去掉行尾注释（粗糙但有效，字符串字面量里出现 // 的情况罕见，对重复检测
 		// 没有影响）
 		if idx := strings.Index(line, "//"); idx >= 0 {
 			line = strings.TrimSpace(line[:idx])

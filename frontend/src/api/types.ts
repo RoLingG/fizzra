@@ -2,7 +2,7 @@
 
 export type Severity = 'critical' | 'error' | 'warning' | 'info'
 
-export type AnalysisStatus = 'pending' | 'running' | 'success' | 'failed' | 'canceled'
+export type AnalysisStatus = 'pending' | 'running' | 'canceling' | 'success' | 'failed' | 'canceled'
 
 export type GateStatus = 'passed' | 'failed' | 'skipped'
 
@@ -94,6 +94,8 @@ export interface Metrics {
   complexFunctions: ComplexFunction[] | null
   longFunctions: ComplexFunction[] | null
   duplication: number
+  /** 检出的重复块总数，可能大于 duplicateBlocks 返回的条数 */
+  duplicateBlockTotal?: number
   duplicateBlocks: DuplicateBlock[] | null
   coverage: number
   testFiles: number

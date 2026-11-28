@@ -259,9 +259,10 @@ async function remove(project: ProjectSummary) {
 }
 
 // 正在进行中的分析，列表在这一列显示扫描中而不是时间
+// canceling 也算：取消信号发出后分析器还没退出，项目仍占着队列
 function isScanning(p: ProjectSummary): boolean {
   const st = p.inFlight?.status
-  return st === 'pending' || st === 'running'
+  return st === 'pending' || st === 'running' || st === 'canceling'
 }
 
 // 引擎推的 stage 是带空格的英文短语，分析器阶段则是工具名。前者走翻译表，
@@ -517,9 +518,28 @@ async function scan(project: ProjectSummary) {
   }
 }
 
+const cancelPending = ref<Set<string>>(new Set())
+
+function isCanceling(p: ProjectSummary): boolean {
+  return p.inFlight?.status === 'canceling'
+}
+
+function cancelLocked(p: ProjectSummary): boolean {
+  return isCanceling(p) || cancelPending.value.has(p.id)
+}
+
+function setCancelPending(projectId: string, value: boolean) {
+  const next = new Set(cancelPending.value)
+  if (value) next.add(projectId)
+  else next.delete(projectId)
+  cancelPending.value = next
+}
+
 async function cancelScan(project: ProjectSummary) {
   const analysisId = project.inFlight?.id
-  if (!analysisId) return
+  if (!analysisId || isCanceling(project) || cancelPending.value.has(project.id)) return
+
+  setCancelPending(project.id, true)
   try {
     const { analysisApi } = await import('@/api/client')
     await analysisApi.cancel(analysisId)
@@ -527,6 +547,8 @@ async function cancelScan(project: ProjectSummary) {
     void load()
   } catch (error) {
     reportError(error, t('errors.cancelScan'))
+  } finally {
+    setCancelPending(project.id, false)
   }
 }
 
@@ -547,7 +569,7 @@ useScanEvents(
         stage: ev.stage,
       } as Analysis
     } else {
-      target.inFlight.status = ev.status
+      if (target.inFlight.status !== 'canceling') target.inFlight.status = ev.status
       target.inFlight.progress = ev.progress
       target.inFlight.stage = ev.stage
     }
@@ -626,7 +648,8 @@ onMounted(load)
       <el-table-column
         :label="t('projectsView.colLanguage')"
         prop="language"
-        width="84"
+        min-width="108"
+        align="center"
         sortable="custom"
       >
         <template #default="{ row }">
@@ -650,7 +673,7 @@ onMounted(load)
       <el-table-column
         :label="t('projectsView.colScore')"
         prop="score"
-        width="80"
+        min-width="96"
         align="center"
         sortable="custom"
       >
@@ -665,7 +688,7 @@ onMounted(load)
       <el-table-column
         :label="t('projectsView.colGate')"
         prop="gate"
-        width="88"
+        min-width="100"
         align="center"
         sortable="custom"
       >
@@ -693,7 +716,7 @@ onMounted(load)
       <el-table-column
         :label="t('projectsView.colIssues')"
         prop="issues"
-        width="84"
+        min-width="100"
         align="center"
         sortable="custom"
       >
@@ -706,7 +729,7 @@ onMounted(load)
       <el-table-column
         :label="t('projectsView.colLastScan')"
         prop="lastScan"
-        width="110"
+        min-width="110"
         align="center"
         sortable="custom"
       >
@@ -736,9 +759,11 @@ onMounted(load)
               size="small"
               text
               :icon="'Close'"
+              :loading="cancelLocked(row)"
+              :disabled="cancelLocked(row)"
               @click.stop="cancelScan(row)"
             >
-              {{ t('common.cancel') }}
+              {{ cancelLocked(row) ? t('project.canceling') : t('common.cancel') }}
             </el-button>
             <el-button
               v-else
@@ -1572,6 +1597,12 @@ onMounted(load)
   font-size: 12px;
   color: var(--sev-critical);
   cursor: help;
+}
+
+:deep(.el-table th .cell) {
+  /* 英文表头比中文宽得多，留白不够时宁可横向撑开也不要断字或省略 */
+  white-space: nowrap;
+  text-overflow: clip;
 }
 
 :deep(.el-table th.is-center .cell) {

@@ -203,7 +203,9 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	}
 
 	started := time.Now()
-	analysis.Status = model.StatusRunning
+	if analysis.Status != model.StatusCanceling {
+		analysis.Status = model.StatusRunning
+	}
 	analysis.StartedAt = started
 	analysis.Progress = 0
 	if err := e.Data.Analyses().Update(analysis); err != nil {
@@ -631,22 +633,23 @@ func mergeMetrics(snapshots []analyzer.MetricsSnapshot) model.Metrics {
 // toModelMetrics 把分析器的快照映射到持久化类型
 func toModelMetrics(s analyzer.MetricsSnapshot) model.Metrics {
 	out := model.Metrics{
-		Files:            s.Files,
-		Lines:            s.Lines,
-		CodeLines:        s.CodeLines,
-		CommentLines:     s.CommentLines,
-		BlankLines:       s.BlankLines,
-		Functions:        s.Functions,
-		AvgComplexity:    s.AvgComplexity,
-		MaxComplexity:    s.MaxComplexity,
-		Duplication:      s.Duplication,
-		Coverage:         s.Coverage,
-		TestFiles:        s.TestFiles,
-		TestFunctions:    s.TestFunctions,
-		ComplexFunctions: make([]model.ComplexFunction, 0, len(s.ComplexFunctions)),
-		LongFunctions:    make([]model.ComplexFunction, 0, len(s.LongFunctions)),
-		DuplicateBlocks:  make([]model.DuplicateBlock, 0, len(s.DuplicateBlocks)),
-		LargestFiles:     make([]model.FileSize, 0, len(s.LargestFiles)),
+		Files:               s.Files,
+		Lines:               s.Lines,
+		CodeLines:           s.CodeLines,
+		CommentLines:        s.CommentLines,
+		BlankLines:          s.BlankLines,
+		Functions:           s.Functions,
+		AvgComplexity:       s.AvgComplexity,
+		MaxComplexity:       s.MaxComplexity,
+		Duplication:         s.Duplication,
+		DuplicateBlockTotal: s.DuplicateBlockTotal,
+		Coverage:            s.Coverage,
+		TestFiles:           s.TestFiles,
+		TestFunctions:       s.TestFunctions,
+		ComplexFunctions:    make([]model.ComplexFunction, 0, len(s.ComplexFunctions)),
+		LongFunctions:       make([]model.ComplexFunction, 0, len(s.LongFunctions)),
+		DuplicateBlocks:     make([]model.DuplicateBlock, 0, len(s.DuplicateBlocks)),
+		LargestFiles:        make([]model.FileSize, 0, len(s.LargestFiles)),
 	}
 	for _, f := range s.ComplexFunctions {
 		out.ComplexFunctions = append(out.ComplexFunctions, model.ComplexFunction(f))
@@ -655,7 +658,12 @@ func toModelMetrics(s analyzer.MetricsSnapshot) model.Metrics {
 		out.LongFunctions = append(out.LongFunctions, model.ComplexFunction(f))
 	}
 	for _, b := range s.DuplicateBlocks {
-		out.DuplicateBlocks = append(out.DuplicateBlocks, model.DuplicateBlock(b))
+		out.DuplicateBlocks = append(out.DuplicateBlocks, model.DuplicateBlock{
+			Lines:   b.Lines,
+			Tokens:  b.Tokens,
+			Files:   b.Files,
+			Snippet: b.Snippet,
+		})
 	}
 	for _, f := range s.LargestFiles {
 		out.LargestFiles = append(out.LargestFiles, model.FileSize(f))

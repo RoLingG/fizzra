@@ -213,7 +213,7 @@ func (h *Handler) getAnalysis(c *gin.Context) {
 	}
 
 	payload := gin.H{"analysis": analysis}
-	if analysis.Status == model.StatusRunning || analysis.Status == model.StatusPending {
+	if analysis.Status == model.StatusRunning || analysis.Status == model.StatusPending || analysis.Status == model.StatusCanceling {
 		payload["progress"] = h.Svc.EngineProgress(analysis.ID)
 	}
 	ok(c, payload)
@@ -269,7 +269,7 @@ func (h *Handler) exportReport(c *gin.Context) {
 	// 用 ErrConflict 而不是 ErrInvalid，请求本身没问题，是资源当前状态不接受该操作，
 	// classify 会把它映射成 409
 	switch analysis.Status {
-	case model.StatusPending, model.StatusRunning:
+	case model.StatusPending, model.StatusRunning, model.StatusCanceling:
 		h.fail(c, fmt.Errorf("%w: this scan is still running, wait for it to finish before exporting", service.ErrConflict))
 		return
 	}

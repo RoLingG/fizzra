@@ -154,7 +154,9 @@ type Metrics struct {
 
 	// Duplication 是重复行占比（0 到 100）
 	Duplication float64 `json:"duplication"`
-	// DuplicateBlocks 列出找到的最大的克隆组
+	// DuplicateBlockTotal 是检出的重复块总数，可能大于 DuplicateBlocks 的长度
+	DuplicateBlockTotal int `json:"duplicateBlockTotal"`
+	// DuplicateBlocks 列出找到的最大的重复代码块
 	DuplicateBlocks []DuplicateBlock `json:"duplicateBlocks"`
 
 	// Coverage 是测试覆盖率百分比，未知时为 0
