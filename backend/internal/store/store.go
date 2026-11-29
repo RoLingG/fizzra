@@ -24,6 +24,7 @@ type Data interface {
 	Issues() IssueRepo
 	Rules() RuleRepo
 	QualityGates() QualityGateRepo
+	Settings() SettingRepo
 }
 
 // 各仓储接口
@@ -91,6 +92,12 @@ type QualityGateRepo interface {
 	Get(projectID string) (*model.QualityGate, error)
 	Save(g *model.QualityGate) error
 	Delete(projectID string) error
+}
+
+type SettingRepo interface {
+	Get(key string) (string, error)
+	Set(key, value string) error
+	Delete(key string) error
 }
 
 // IssueFilter 收窄问题查询

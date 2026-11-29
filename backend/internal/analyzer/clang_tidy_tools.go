@@ -177,7 +177,7 @@ type clangTidyInvocation struct {
 
 // clangTidyCommand 定位 clang-tidy，先 PATH，再看 pip 的脚本目录
 func clangTidyCommand(actx *Context) (clangTidyInvocation, error) {
-	if path, err := LookCandidates(actx.Runner, "clang-tidy", "clang-tidy.exe"); err == nil {
+	if path, err := ResolveTool(actx, "clang-tidy", "clang-tidy.exe"); err == nil {
 		return clangTidyInvocation{name: path}, nil
 	}
 	return clangTidyInvocation{}, ErrToolUnavailable("clang-tidy")

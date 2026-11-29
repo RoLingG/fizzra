@@ -93,7 +93,7 @@ type ruffFinding struct {
 }
 
 func (a *RuffAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	bin, err := ruffCommand(actx.Runner)
+	bin, err := ruffCommandIn(actx)
 	if err != nil {
 		return nil, ErrToolUnavailable("ruff")
 	}
@@ -308,6 +308,17 @@ func ruffCommand(r Runner) (ruffInvocation, error) {
 			continue
 		}
 		return ruffInvocation{name: py, args: []string{"-m", "ruff"}}, nil
+	}
+	return ruffInvocation{}, fmt.Errorf("ruff: not found")
+}
+
+// ruffCommandIn 在 ruffCommand 之外支持项目本地 tools/ 目录里的独立 ruff 二进制
+func ruffCommandIn(actx *Context) (ruffInvocation, error) {
+	if path, err := ResolveTool(actx, "ruff", "ruff.exe"); err == nil {
+		return ruffInvocation{name: path}, nil
+	}
+	if actx != nil && actx.Runner != nil {
+		return ruffCommand(actx.Runner)
 	}
 	return ruffInvocation{}, fmt.Errorf("ruff: not found")
 }

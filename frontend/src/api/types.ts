@@ -293,6 +293,8 @@ export interface SystemInfo {
   mode: string
   database: string
   workspace: string
+  /** 服务端当前工作目录，用于说明相对路径基准 */
+  workDir?: string
   configFile: string
   runningTasks: number
   analyzers: AnalyzerReadiness[]
@@ -303,8 +305,22 @@ export interface SystemInfo {
   offline: boolean
   /** 缺的键表示用分析器声明的默认值 */
   analyzerOptions?: Record<string, Record<string, string>> | null
+  /** 运行时或 fizzra.yaml 中配置的自定义工具目录 */
+  toolDirs?: string[]
   /** 用于在图表上画门禁线 */
   minScore: number
+}
+
+export interface DirEntry {
+  name: string
+  path: string
+}
+
+export interface DirListing {
+  current: string
+  parent: string
+  roots: string[]
+  entries: DirEntry[]
 }
 
 export interface Progress {

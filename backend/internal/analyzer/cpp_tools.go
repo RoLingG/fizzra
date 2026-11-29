@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -169,14 +168,8 @@ type cppcheckInvocation struct {
 
 // cppcheckCommand 定位 cppcheck，先 PATH，再看 FIZZRA_CPPCHECK_HOME
 func cppcheckCommand(actx *Context) (cppcheckInvocation, error) {
-	if path, err := LookCandidates(actx.Runner, "cppcheck", "cppcheck.exe"); err == nil {
+	if path, err := ResolveTool(actx, "cppcheck", "cppcheck.exe"); err == nil {
 		return cppcheckInvocation{name: path}, nil
-	}
-	if home := toolHome("FIZZRA_CPPCHECK_HOME"); home != "" {
-		candidate := filepath.Join(home, "cppcheck.exe")
-		if fileExists(candidate) {
-			return cppcheckInvocation{name: candidate}, nil
-		}
 	}
 	return cppcheckInvocation{}, ErrToolUnavailable("cppcheck")
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -39,7 +38,8 @@ func (a *GofmtAnalyzer) InstallHint() string {
 }
 
 func (a *GofmtAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := exec.LookPath("gofmt"); err != nil {
+	bin, err := ResolveTool(actx, "gofmt")
+	if err != nil {
 		// 与 go vet 同理：返回空结果会被当成「检查过且干净」
 		return nil, ErrToolUnavailable("gofmt")
 	}
@@ -54,7 +54,7 @@ func (a *GofmtAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	}
 
 	// 对目录树跑 gofmt -l，而不是塞上千个 argv 参数，遍历目录也能保持文件顺序
-	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, "gofmt", "-l", ".")
+	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, bin, "-l", ".")
 	if err != nil {
 		// 即使有文件需要格式化，gofmt 也退出 0，所以这里的报错是真正的失败
 		// （比如某个文件有语法错误）
@@ -111,7 +111,8 @@ func (a *GoVetAnalyzer) InstallHint() string {
 var vetDiag = regexp.MustCompile(`^(.+?\.go):(\d+):(?:(\d+):)?\s*(.*)$`)
 
 func (a *GoVetAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := actx.Runner.LookPath("go"); err != nil {
+	bin, err := ResolveTool(actx, "go")
+	if err != nil {
 		// 必须报「工具缺失」而不是返回空结果。返回 nil 等于告诉引擎「我跑完了，
 		// 没发现问题」，而引擎据此不计入跳过，于是一个没装 Go 的机器上扫描会
 		// 报出通过的高分
@@ -122,7 +123,7 @@ func (a *GoVetAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		return nil, ErrNothingToCheck("go vet (no go.mod)")
 	}
 
-	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, "go", "vet", "./...")
+	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, bin, "vet", "./...")
 	if err != nil {
 		if ee := asExitError(err); ee != nil && ee.TimedOut {
 			return nil, fmt.Errorf("go vet timed out")
@@ -217,7 +218,8 @@ type golangciJSON struct {
 }
 
 func (a *GolangciAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := actx.Runner.LookPath("golangci-lint"); err != nil {
+	bin, err := ResolveTool(actx, "golangci-lint")
+	if err != nil {
 		return nil, ErrToolUnavailable("golangci-lint")
 	}
 	if !actx.Files.Exists("go.mod") {
@@ -233,7 +235,7 @@ func (a *GolangciAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	jsonFlag := a.jsonOutputFlag(actx)
 
 	out, runErr := actx.Runner.Run(actx.Context, actx.ProjectPath,
-		"golangci-lint", "run", jsonFlag, "--issues-exit-code", "0", "./...")
+		bin, "run", jsonFlag, "--issues-exit-code", "0", "./...")
 	if runErr != nil && len(out) == 0 {
 		if IsTimeout(runErr) {
 			return nil, runErr
@@ -368,14 +370,15 @@ func (a *StaticcheckAnalyzer) Requires() []string { return []string{"staticcheck
 var scDiag = regexp.MustCompile(`^(.+?\.go):(\d+):(\d+):\s*(.*)$`)
 
 func (a *StaticcheckAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := actx.Runner.LookPath("staticcheck"); err != nil {
+	bin, err := ResolveTool(actx, "staticcheck")
+	if err != nil {
 		return nil, ErrToolUnavailable("staticcheck")
 	}
 	if !actx.Files.Exists("go.mod") {
 		return nil, ErrToolUnavailable("staticcheck (no go.mod in project root)")
 	}
 
-	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, "staticcheck", "-f", "text", "./...")
+	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, bin, "-f", "text", "./...")
 	if err != nil && len(out) == 0 {
 		if IsTimeout(err) {
 			return nil, fmt.Errorf("staticcheck timed out")

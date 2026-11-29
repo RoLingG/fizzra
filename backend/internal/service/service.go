@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -1063,6 +1064,8 @@ type SystemInfo struct {
 	Mode         string                         `json:"mode"`
 	Database     string                         `json:"database"`
 	Workspace    string                         `json:"workspace"`
+	// WorkDir 是当前服务进程的工作目录，供面板说明相对路径基准及作为目录浏览器默认起点
+	WorkDir      string                         `json:"workDir"`
 	ConfigFile   string                         `json:"configFile"`
 	Running      int                            `json:"runningTasks"`
 	Analyzers    []analyzer.AnalyzerReadiness   `json:"analyzers"`
@@ -1075,6 +1078,8 @@ type SystemInfo struct {
 	Offline bool `json:"offline"`
 	// AnalyzerOptions 是每个分析器每个键的配置值，缺席的键表示使用该分析器声明的默认值
 	AnalyzerOptions map[string]map[string]string `json:"analyzerOptions,omitempty"`
+	// ToolDirs 是用户额外配置的外部工具目录（来自 fizzra.yaml scan.toolDirs 或系统页运行时配置）
+	ToolDirs []string `json:"toolDirs"`
 	// MinScore 是质量门禁的分数下限，供面板绘制门禁线
 	//
 	// 暴露它不是为了在面板里重复判定逻辑，而是让门禁线跟随配置。项目页和总览页
@@ -1086,9 +1091,13 @@ type SystemInfo struct {
 //
 // 做成运行时可改，而不只是配置文件，因为正确答案取决于机器当下的连通性，
 // 为了翻一个标志重启服务器并不划算
-func (s *Service) SetOffline(ctx context.Context, offline bool) {
+func (s *Service) SetOffline(ctx context.Context, offline bool) error {
+	if err := s.saveSetting(settingKeyOffline, offline); err != nil {
+		return err
+	}
 	s.Cfg.Scan.Offline = offline
 	s.Log.Info("offline mode changed", "offline", offline)
+	return nil
 }
 
 // SetAnalyzerOptions 替换某个分析器的设置
@@ -1119,19 +1128,220 @@ func (s *Service) SetAnalyzerOptions(ctx context.Context, analyzerName string, o
 		}
 	}
 
-	if s.Cfg.Scan.AnalyzerOptions == nil {
-		s.Cfg.Scan.AnalyzerOptions = map[string]map[string]string{}
+	next := make(map[string]map[string]string, len(s.Cfg.Scan.AnalyzerOptions)+1)
+	for k, v := range s.Cfg.Scan.AnalyzerOptions {
+		next[k] = v
 	}
 	if len(options) == 0 {
 		// 空映射表示「回到默认值」，那是条目的缺席，而不是一个装满空字符串的
 		// 映射
-		delete(s.Cfg.Scan.AnalyzerOptions, analyzerName)
+		delete(next, analyzerName)
 	} else {
-		s.Cfg.Scan.AnalyzerOptions[analyzerName] = options
+		next[analyzerName] = options
 	}
 
+	if err := s.saveSetting(settingKeyAnalyzerOptions, next); err != nil {
+		return err
+	}
+	s.Cfg.Scan.AnalyzerOptions = next
 	s.Log.Info("analyzer options changed", "analyzer", analyzerName, "options", options)
 	return nil
+}
+
+// SetToolDirs 替换全局自定义工具目录并立即重新探测全部外部工具
+//
+// 每个非空目录必须存在且确实是目录，避免把拼错的路径静默保存后让用户疑惑为何没识别。
+// 会自动剥离 Windows「复制文件地址」自带的首尾引号，若误粘贴了单个可执行文件路径则自动取其所在目录。
+func (s *Service) SetToolDirs(ctx context.Context, dirs []string) ([]string, error) {
+	cleaned := make([]string, 0, len(dirs))
+	seen := make(map[string]bool, len(dirs))
+	for _, raw := range dirs {
+		dir := cleanPathInput(raw)
+		if dir == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(dir); err == nil {
+			dir = abs
+		} else {
+			dir = filepath.Clean(dir)
+		}
+		info, err := os.Stat(dir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, fmt.Errorf("%w: directory not found: %s", ErrInvalid, dir)
+			}
+			return nil, fmt.Errorf("%w: cannot access directory %s: %v", ErrInvalid, dir, err)
+		}
+		if !info.IsDir() {
+			// 用户如果直接粘贴了某个二进制文件（如 D:\tools\gitleaks.exe），自动回落到它所在的目录
+			dir = filepath.Dir(dir)
+			if parentInfo, perr := os.Stat(dir); perr != nil || !parentInfo.IsDir() {
+				return nil, fmt.Errorf("%w: path is not a directory: %s", ErrInvalid, raw)
+			}
+		}
+		key := strings.ToLower(dir)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		cleaned = append(cleaned, dir)
+	}
+
+	if err := s.saveSetting(settingKeyToolDirs, cleaned); err != nil {
+		return nil, err
+	}
+	s.Cfg.Scan.ToolDirs = cleaned
+	analyzer.SetExtraToolDirs(cleaned)
+	if s.Avail != nil && s.Registry != nil {
+		s.Avail.Reprobe(s.Registry)
+	}
+	s.Log.Info("tool directories changed", "toolDirs", cleaned)
+	return cleaned, nil
+}
+
+// ReprobeTools 清空工具探测缓存并重新探测全部外部工具，返回刷新后的系统信息
+func (s *Service) ReprobeTools(ctx context.Context) SystemInfo {
+	if s.Avail != nil && s.Registry != nil {
+		s.Avail.Reprobe(s.Registry)
+	}
+	s.Log.Info("analyzer tools reprobed")
+	return s.Info(ctx)
+}
+
+// DirEntry 描述目录浏览器中的单个子目录项
+type DirEntry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// DirListing 是供前端目录选择器使用的只读目录列表
+type DirListing struct {
+	Current string     `json:"current"`
+	Parent  string     `json:"parent"`
+	Roots   []string   `json:"roots"`
+	Entries []DirEntry `json:"entries"`
+}
+
+// ListDirs 列出指定本机目录下的子目录，供系统页「浏览目录」弹窗选择工具目录
+//
+// 只读目录名、不读取任何文件内容；rawPath 为空时默认从服务端当前工作目录开始。
+func (s *Service) ListDirs(ctx context.Context, rawPath string) (*DirListing, error) {
+	target := cleanPathInput(rawPath)
+	if target == "" {
+		if wd, err := os.Getwd(); err == nil && wd != "" {
+			target = wd
+		} else if home, err := os.UserHomeDir(); err == nil && home != "" {
+			target = home
+		} else {
+			target = "."
+		}
+	}
+	if abs, err := filepath.Abs(target); err == nil {
+		target = abs
+	} else {
+		target = filepath.Clean(target)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w: directory not found: %s", ErrInvalid, target)
+		}
+		return nil, fmt.Errorf("%w: cannot open directory %s: %v", ErrInvalid, target, err)
+	}
+	if !info.IsDir() {
+		target = filepath.Dir(target)
+	}
+
+	rawEntries, err := os.ReadDir(target)
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot read directory %s: %v", ErrInvalid, target, err)
+	}
+
+	entries := make([]DirEntry, 0, len(rawEntries))
+	for _, e := range rawEntries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		lower := strings.ToLower(name)
+		// 隐藏常见的 Windows 系统卷目录与 .git，保留 .tools 等工具目录可见
+		if lower == "$recycle.bin" || lower == "system volume information" || lower == ".git" {
+			continue
+		}
+		entries = append(entries, DirEntry{
+			Name: name,
+			Path: filepath.Join(target, name),
+		})
+	}
+
+	// 把常见工具目录名（tools / _tools / .tools）排在前面，其余按字母序
+	slices.SortFunc(entries, func(a, b DirEntry) int {
+		ap := isPriorityToolDirName(a.Name)
+		bp := isPriorityToolDirName(b.Name)
+		if ap != bp {
+			if ap {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+
+	parent := filepath.Dir(target)
+	if parent == target {
+		parent = ""
+	}
+
+	return &DirListing{
+		Current: target,
+		Parent:  parent,
+		Roots:   systemRootDirs(),
+		Entries: entries,
+	}, nil
+}
+
+func isPriorityToolDirName(name string) bool {
+	switch strings.ToLower(name) {
+	case "tools", "_tools", ".tools", "bin":
+		return true
+	default:
+		return false
+	}
+}
+
+func systemRootDirs() []string {
+	if runtime.GOOS == "windows" {
+		var roots []string
+		for c := 'A'; c <= 'Z'; c++ {
+			drive := fmt.Sprintf("%c:\\", c)
+			if info, err := os.Stat(drive); err == nil && info.IsDir() {
+				roots = append(roots, drive)
+			}
+		}
+		return roots
+	}
+	return []string{"/"}
+}
+
+// cleanPathInput 清理用户粘贴的路径：去首尾空白、剥离配对引号（如 Windows「复制文件地址」）、展开 ~
+func cleanPathInput(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" {
+		return ""
+	}
+	if s == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return home
+		}
+	} else if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, s[2:])
+		}
+	}
+	return s
 }
 
 // analyzerByName 实例化一个已注册的分析器
@@ -1154,15 +1364,23 @@ var Version = "dev"
 
 // Info 汇总服务器状态
 func (s *Service) Info(ctx context.Context) SystemInfo {
+	toolDirs := make([]string, len(s.Cfg.Scan.ToolDirs))
+	copy(toolDirs, s.Cfg.Scan.ToolDirs)
+	if toolDirs == nil {
+		toolDirs = []string{}
+	}
+	workDir, _ := os.Getwd()
 	info := SystemInfo{
 		Version:         Version,
 		Mode:            s.Cfg.Server.Mode,
 		Database:        s.Cfg.Database.DSN,
 		Workspace:       s.Cfg.Workspace.Root,
+		WorkDir:         workDir,
 		ConfigFile:      s.Cfg.Source,
 		Tools:           s.Avail.Snapshot(),
 		Offline:         s.Cfg.Scan.Offline,
 		AnalyzerOptions: s.Cfg.Scan.AnalyzerOptions,
+		ToolDirs:        toolDirs,
 		MinScore:        s.Cfg.Quality.MinScore,
 	}
 	info.Analyzers = analyzer.Readiness(s.Registry, s.Avail)

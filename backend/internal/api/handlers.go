@@ -591,7 +591,10 @@ func (h *Handler) setOffline(c *gin.Context) {
 		return
 	}
 
-	h.Svc.SetOffline(c.Request.Context(), *body.Enabled)
+	if err := h.Svc.SetOffline(c.Request.Context(), *body.Enabled); err != nil {
+		h.fail(c, err)
+		return
+	}
 	ok(c, gin.H{"offline": *body.Enabled})
 }
 
@@ -613,6 +616,39 @@ func (h *Handler) setAnalyzerOptions(c *gin.Context) {
 		return
 	}
 	ok(c, h.Svc.Info(c.Request.Context()).AnalyzerOptions)
+}
+
+// setToolDirs 处理 PUT /api/v1/system/tool-dirs
+//
+// 接收完整目录列表，替换配置并立即重探全部外部工具，返回刷新后的 SystemInfo。
+func (h *Handler) setToolDirs(c *gin.Context) {
+	var body struct {
+		ToolDirs []string `json:"toolDirs"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		h.fail(c, fmt.Errorf("%w: toolDirs must be an array of directory paths", service.ErrInvalid))
+		return
+	}
+	if _, err := h.Svc.SetToolDirs(c.Request.Context(), body.ToolDirs); err != nil {
+		h.fail(c, err)
+		return
+	}
+	ok(c, h.Svc.Info(c.Request.Context()))
+}
+
+// reprobeTools 处理 POST /api/v1/system/reprobe，手动清空缓存并重新探测外部工具
+func (h *Handler) reprobeTools(c *gin.Context) {
+	ok(c, h.Svc.ReprobeTools(c.Request.Context()))
+}
+
+// listDirs 处理 GET /api/v1/system/dirs?path=...，为面板目录选择器列出本机子目录
+func (h *Handler) listDirs(c *gin.Context) {
+	listing, err := h.Svc.ListDirs(c.Request.Context(), c.Query("path"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	ok(c, listing)
 }
 
 // healthz 供容器和 CI 的就绪探针使用

@@ -48,6 +48,11 @@ func NewRouter(h *Handler, opts RouterOptions) *gin.Engine {
 		v1.PUT("/system/offline", h.setOffline)
 		// 逐分析器设置，对照分析器自己声明的结构校验
 		v1.PUT("/system/analyzers/:name/options", h.setAnalyzerOptions)
+		// 自定义工具目录与手动重探，修改后立即重新探测，无需重启
+		v1.PUT("/system/tool-dirs", h.setToolDirs)
+		v1.POST("/system/reprobe", h.reprobeTools)
+		// 本机目录只读浏览，供系统页「浏览目录」选择器使用
+		v1.GET("/system/dirs", h.listDirs)
 
 		projects := v1.Group("/projects")
 		{

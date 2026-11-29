@@ -3,15 +3,23 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 
-import { reportError, systemApi } from '@/api/client'
-import type { AnalyzerOption, AnalyzerReadiness, SystemInfo } from '@/api/types'
+import { ApiError, reportError, systemApi } from '@/api/client'
+import type { AnalyzerOption, AnalyzerReadiness, DirListing, SystemInfo } from '@/api/types'
 import { localizeAnalyzerDescription, localizeAnalyzerOptions } from '@/locales/analyzerText'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const loading = ref(true)
 const savingOffline = ref(false)
 const savingOption = ref('')
+const newToolDir = ref('')
+const toolDirError = ref('')
+const savingToolDirs = ref(false)
+const reprobing = ref(false)
+const dirBrowserOpen = ref(false)
+const dirBrowserLoading = ref(false)
+const dirBrowserError = ref('')
+const dirListing = ref<DirListing | null>(null)
 const info = ref<SystemInfo | null>(null)
 
 const settingsAnalyzer = ref<AnalyzerReadiness | null>(null)
@@ -34,7 +42,7 @@ const localizedAnalyzers = computed(() =>
   (info.value?.analyzers ?? []).map((a) => localizeAnalyzerDescription(a)),
 )
 
-const networkAnalyzers = ['cargo-audit', 'govulncheck']
+const networkAnalyzers = ['cargo-audit', 'govulncheck', 'osv-scanner']
 
 // 用 computed 才能在切换语言后重建
 const cacheRows = computed(() => [
@@ -70,6 +78,33 @@ const cacheRows = computed(() => [
   },
 ])
 
+const toolChannelRows = computed(() => [
+  {
+    channel: t('system.channelPathTitle'),
+    tagType: 'success' as const,
+    scope: t('system.channelScopeGlobal'),
+    locations: t('system.channelPathLocations'),
+  },
+  {
+    channel: t('system.channelToolsDirTitle'),
+    tagType: 'success' as const,
+    scope: t('system.channelScopeGlobal'),
+    locations: t('system.channelToolsDirLocations'),
+  },
+  {
+    channel: t('system.channelEnvHomeTitle'),
+    tagType: 'success' as const,
+    scope: t('system.channelScopeGlobal'),
+    locations: t('system.channelEnvHomeLocations'),
+  },
+  {
+    channel: t('system.channelProjectTitle'),
+    tagType: 'warning' as const,
+    scope: t('system.channelScopeProject'),
+    locations: t('system.channelProjectLocations'),
+  },
+])
+
 // 保存成功后回写服务端返回的状态
 async function setOffline(enabled: boolean) {
   savingOffline.value = true
@@ -81,6 +116,109 @@ async function setOffline(enabled: boolean) {
     reportError(error, t('errors.loadSystem'))
   } finally {
     savingOffline.value = false
+  }
+}
+
+function formatToolDirError(error: unknown): string {
+  if (error instanceof ApiError) {
+    const notFound = error.message.match(/directory not found:\s*(.+)$/i)
+    if (notFound) {
+      return t('system.toolDirsErrNotFound', { path: notFound[1].trim() })
+    }
+    const reason = error.message.replace(/^invalid input:\s*/i, '').trim()
+    if (reason) {
+      return t('system.toolDirsErrFallback', { reason })
+    }
+  }
+  return t('errors.invalidInput')
+}
+
+// 添加一个自定义工具目录并立即触发服务端重探；校验失败时在输入框下方给出具体路径原因
+async function submitToolDir(raw: string): Promise<boolean> {
+  const dir = raw.trim()
+  if (!dir || savingToolDirs.value) return false
+  toolDirError.value = ''
+  savingToolDirs.value = true
+  try {
+    const next = [...(info.value?.toolDirs ?? []), dir]
+    info.value = await systemApi.setToolDirs(next)
+    newToolDir.value = ''
+    ElMessage.success(t('system.toolDirsSaved'))
+    return true
+  } catch (error) {
+    toolDirError.value = formatToolDirError(error)
+    return false
+  } finally {
+    savingToolDirs.value = false
+  }
+}
+
+async function addToolDir() {
+  await submitToolDir(newToolDir.value)
+}
+
+function isToolDirName(name: string): boolean {
+  const lower = name.toLowerCase()
+  return lower === 'tools' || lower === '_tools' || lower === '.tools' || lower === 'bin'
+}
+
+async function browseDir(path?: string) {
+  dirBrowserLoading.value = true
+  dirBrowserError.value = ''
+  try {
+    dirListing.value = await systemApi.listDirs(path)
+  } catch (error) {
+    dirBrowserError.value = formatToolDirError(error)
+  } finally {
+    dirBrowserLoading.value = false
+  }
+}
+
+async function openDirBrowser() {
+  dirBrowserOpen.value = true
+  dirBrowserError.value = ''
+  const initial = newToolDir.value.trim() || undefined
+  await browseDir(initial)
+  if (dirBrowserError.value && initial) {
+    await browseDir()
+  }
+}
+
+async function selectCurrentDir() {
+  const current = dirListing.value?.current
+  if (!current) return
+  const ok = await submitToolDir(current)
+  if (ok) {
+    dirBrowserOpen.value = false
+  }
+}
+
+// 移除某个自定义工具目录并立即重探
+async function removeToolDir(dir: string) {
+  if (savingToolDirs.value) return
+  savingToolDirs.value = true
+  try {
+    const next = (info.value?.toolDirs ?? []).filter((d) => d !== dir)
+    info.value = await systemApi.setToolDirs(next)
+    ElMessage.success(t('system.toolDirsSaved'))
+  } catch (error) {
+    reportError(error, t('errors.loadSystem'))
+  } finally {
+    savingToolDirs.value = false
+  }
+}
+
+// 手动刷新全部外部工具探测结果，放完二进制后无需重启 Fizzra
+async function reprobeTools() {
+  if (reprobing.value) return
+  reprobing.value = true
+  try {
+    info.value = await systemApi.reprobe()
+    ElMessage.success(t('system.toolDirsReprobed'))
+  } catch (error) {
+    reportError(error, t('errors.loadSystem'))
+  } finally {
+    reprobing.value = false
   }
 }
 
@@ -135,9 +273,19 @@ const missingTools = computed(() => {
       // 分析器和工具同名时不重复一遍，「oxlint 供 oxlint 使用」不携带信息
       usedBy: usedBy.filter((name) => name !== tool),
       install: hint || installCommand(tool),
-      steps: t(`system.toolHints.${tool}`, ''),
+      steps: toolSteps(tool, usedBy),
     }))
 })
+
+// 优先按工具名取分步安装说明，缺条目时回退到依赖它的分析器名（如 npx -> tsc），
+// 全都缺失时返回空串，避免 vue-i18n 回显裸键名
+function toolSteps(tool: string, usedBy: string[]): string {
+  if (te(`system.toolHints.${tool}`)) return t(`system.toolHints.${tool}`)
+  for (const name of usedBy) {
+    if (te(`system.toolHints.${name}`)) return t(`system.toolHints.${name}`)
+  }
+  return ''
+}
 
 // 安装路径上游可能变化，集中在一处维护
 function installCommand(tool: string): string {
@@ -233,10 +381,10 @@ const ciSetup: Record<CiLanguage, { github: string; gitlab: string[]; image: str
 
       - name: Install analyzers
         run: |
-          npm i -g oxlint @biomejs/biome
+          npm i -g oxlint @biomejs/biome knip dependency-cruiser jscpd
           # tsc 用的是项目自己的 typescript，不要装全局
           npm ci`,
-    gitlab: ['npm i -g oxlint @biomejs/biome', 'npm ci'],
+    gitlab: ['npm i -g oxlint @biomejs/biome knip dependency-cruiser jscpd', 'npm ci'],
     image: 'node:22',
   },
   java: {
@@ -550,10 +698,93 @@ onMounted(async () => {
         </div>
       </el-drawer>
 
+      <section id="tool-channels" class="card panel" v-reveal>
+        <h2 class="section-title">{{ t('system.channelsHeading') }}</h2>
+        <p class="muted sub">{{ t('system.channelsIntro') }}</p>
+
+        <el-table :data="toolChannelRows" size="small" class="cache-table">
+          <el-table-column :label="t('system.channelsColChannel')" width="190">
+            <template #default="{ row }">
+              <span class="cache-tool">{{ row.channel }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('system.channelsColScope')" width="110">
+            <template #default="{ row }">
+              <el-tag :type="row.tagType" size="small" effect="plain">{{ row.scope }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('system.channelsColLocations')" min-width="320">
+            <template #default="{ row }">
+              <!-- locations 已由 renderInlineCode 转义 -->
+              <span class="cache-effect channel-locations" v-html="renderInlineCode(row.locations)" />
+            </template>
+          </el-table-column>
+        </el-table>
+
+        <p class="muted cache-footnote channel-locations" v-html="renderInlineCode(t('system.channelsFootnote'))" />
+
+        <div class="tool-dirs">
+          <div class="tool-dirs-head">
+            <span class="tool-dirs-title">{{ t('system.toolDirsHeading') }}</span>
+            <el-button size="small" :loading="reprobing" @click="reprobeTools">
+              {{ t('system.toolDirsReprobe') }}
+            </el-button>
+          </div>
+          <!-- toolDirsIntro 已由 renderInlineCode 转义 -->
+          <p class="muted tool-dirs-intro channel-locations" v-html="renderInlineCode(t('system.toolDirsIntro'))" />
+
+          <div class="tool-dirs-form">
+            <el-input
+              v-model="newToolDir"
+              size="small"
+              clearable
+              :placeholder="t('system.toolDirsPlaceholder')"
+              @input="toolDirError = ''"
+              @keyup.enter="addToolDir"
+            />
+            <el-button size="small" :disabled="savingToolDirs" @click="openDirBrowser">
+              {{ t('system.toolDirsBrowse') }}
+            </el-button>
+            <el-button
+              type="primary"
+              size="small"
+              :loading="savingToolDirs"
+              :disabled="!newToolDir.trim()"
+              @click="addToolDir"
+            >
+              {{ t('system.toolDirsAdd') }}
+            </el-button>
+          </div>
+
+          <p v-if="toolDirError" class="tool-dirs-error" role="alert">{{ toolDirError }}</p>
+          <!-- toolDirsExamples 已由 renderInlineCode 转义 -->
+          <p class="muted tool-dirs-examples channel-locations" v-html="renderInlineCode(t('system.toolDirsExamples'))" />
+          <p v-if="info.workDir" class="muted tool-dirs-workdir">
+            <span>{{ t('system.toolDirsWorkDir') }}</span>
+            <code class="mono">{{ info.workDir }}</code>
+          </p>
+
+          <div v-if="(info.toolDirs ?? []).length" class="tool-dirs-list">
+            <div v-for="dir in info.toolDirs ?? []" :key="dir" class="tool-dir-row">
+              <code class="mono">{{ dir }}</code>
+              <el-button
+                text
+                size="small"
+                :disabled="savingToolDirs"
+                @click="removeToolDir(dir)"
+              >
+                {{ t('system.toolDirsRemove') }}
+              </el-button>
+            </div>
+          </div>
+          <p v-else class="muted tool-dirs-empty">{{ t('system.toolDirsEmpty') }}</p>
+        </div>
+      </section>
+
       <section v-if="missingTools.length" class="card panel">
         <h2 class="section-title">{{ t('system.unlockMore') }}</h2>
         <p class="muted sub">{{ t('system.detectsTools') }}</p>
-        <p class="scope-note">{{ t('system.globalOnlyNote') }}</p>
+        <p class="scope-note channel-locations" v-html="renderInlineCode(t('system.globalOnlyNote'))" />
 
         <div v-for="item in missingTools" :key="item.tool" class="install">
           <div class="install-head">
@@ -610,6 +841,80 @@ onMounted(async () => {
         </div>
         <p class="muted sub">{{ t('system.ciNote') }}</p>
       </section>
+
+      <el-dialog
+        v-model="dirBrowserOpen"
+        :title="t('system.dirBrowserTitle')"
+        width="620px"
+        class="dir-browser-dialog"
+      >
+        <div v-if="dirListing" class="dir-browser">
+          <div v-if="dirListing.roots.length > 1" class="dir-browser-roots">
+            <el-button
+              v-for="root in dirListing.roots"
+              :key="root"
+              size="small"
+              :type="dirListing.current.toLowerCase().startsWith(root.toLowerCase()) ? 'primary' : 'default'"
+              plain
+              @click="browseDir(root)"
+            >
+              {{ root }}
+            </el-button>
+          </div>
+
+          <div class="dir-browser-bar">
+            <span class="dir-browser-label muted">{{ t('system.dirBrowserCurrent') }}</span>
+            <code class="mono dir-browser-current">{{ dirListing.current }}</code>
+            <el-button
+              size="small"
+              :disabled="!dirListing.parent || dirBrowserLoading"
+              @click="browseDir(dirListing.parent)"
+            >
+              {{ t('system.dirBrowserUp') }}
+            </el-button>
+          </div>
+
+          <p v-if="dirBrowserError" class="tool-dirs-error" role="alert">{{ dirBrowserError }}</p>
+
+          <div v-loading="dirBrowserLoading" class="dir-browser-list">
+            <button
+              v-for="entry in dirListing.entries"
+              :key="entry.path"
+              type="button"
+              class="dir-browser-item"
+              @click="browseDir(entry.path)"
+            >
+              <span class="dir-browser-name mono">{{ entry.name }}</span>
+              <el-tag
+                v-if="isToolDirName(entry.name)"
+                size="small"
+                type="success"
+                effect="plain"
+              >
+                {{ t('system.dirBrowserToolTag') }}
+              </el-tag>
+            </button>
+            <p v-if="!dirBrowserLoading && !dirListing.entries.length" class="muted dir-browser-empty">
+              {{ t('system.dirBrowserEmpty') }}
+            </p>
+          </div>
+        </div>
+        <div v-else v-loading="dirBrowserLoading" class="dir-browser-placeholder">
+          <p v-if="dirBrowserError" class="tool-dirs-error" role="alert">{{ dirBrowserError }}</p>
+        </div>
+
+        <template #footer>
+          <el-button @click="dirBrowserOpen = false">{{ t('system.dirBrowserCancel') }}</el-button>
+          <el-button
+            type="primary"
+            :loading="savingToolDirs"
+            :disabled="!dirListing?.current"
+            @click="selectCurrentDir"
+          >
+            {{ t('system.dirBrowserSelect') }}
+          </el-button>
+        </template>
+      </el-dialog>
     </template>
   </div>
 </template>
@@ -628,6 +933,14 @@ onMounted(async () => {
 
 .panel {
   padding: var(--s-lg);
+}
+
+.panel > .section-title {
+  margin-bottom: var(--s-sm);
+}
+
+.panel > .section-title:has(+ .sub) {
+  margin-bottom: var(--s-xs);
 }
 
 .count {
@@ -658,10 +971,13 @@ onMounted(async () => {
 }
 
 .sub {
-  font-size: 12px;
-  margin: -6px 0 12px;
-  max-width: min(100%, 1200px);
+  font-size: 12.5px;
+  margin: 0 0 14px;
   line-height: 1.6;
+}
+
+.panel > .sub:last-child {
+  margin-bottom: 0;
 }
 
 .offline-hint {
@@ -673,7 +989,6 @@ onMounted(async () => {
   min-width: 0;
   font-size: 12px;
   line-height: 1.5;
-  max-width: min(100%, 1200px);
 }
 
 .analyzer-grid {
@@ -903,11 +1218,201 @@ onMounted(async () => {
   color: var(--text-body);
 }
 
+.channel-locations :deep(code) {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--surface-card);
+  color: var(--text-body);
+}
+
 .cache-footnote {
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.6;
   margin: var(--s-sm) 0 0;
-  max-width: min(100%, 1200px);
+}
+
+.tool-dirs {
+  margin-top: var(--s-md);
+  padding-top: var(--s-md);
+  border-top: 1px solid var(--border);
+}
+
+.tool-dirs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-sm);
+  margin-bottom: var(--s-xs);
+}
+
+.tool-dirs-title {
+  font: var(--t-title-sm);
+  color: var(--text);
+}
+
+.tool-dirs-intro {
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0 0 var(--s-sm);
+}
+
+.tool-dirs-form {
+  display: flex;
+  gap: var(--s-xs);
+  align-items: center;
+}
+
+.tool-dirs-error {
+  margin: var(--s-xs) 0 0;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+
+.tool-dirs-examples {
+  margin: var(--s-xs) 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.tool-dirs-workdir {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.tool-dirs-workdir code {
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: var(--r-xs);
+  background: var(--surface-card);
+  color: var(--text-body);
+  word-break: break-all;
+}
+
+.dir-browser {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-sm);
+}
+
+.dir-browser-roots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dir-browser-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--s-xs);
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+.dir-browser-label {
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.dir-browser-current {
+  flex: 1;
+  font-size: 12px;
+  color: var(--text-body);
+  word-break: break-all;
+}
+
+.dir-browser-list {
+  max-height: 320px;
+  min-height: 120px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+
+.dir-browser-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-xs);
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.dir-browser-item:last-child {
+  border-bottom: 0;
+}
+
+.dir-browser-item:hover {
+  background: var(--surface-soft);
+  color: var(--text);
+}
+
+.dir-browser-name {
+  word-break: break-all;
+}
+
+.dir-browser-empty {
+  margin: 0;
+  padding: var(--s-md);
+  font-size: 12px;
+  text-align: center;
+}
+
+.dir-browser-placeholder {
+  min-height: 120px;
+}
+
+.tool-dirs-list {
+  margin-top: var(--s-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-dir-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-xs);
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+}
+
+.tool-dir-row code {
+  font-size: 12px;
+  color: var(--text-body);
+  word-break: break-all;
+}
+
+.tool-dirs-empty {
+  margin: var(--s-xs) 0 0;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .ci-tabs {

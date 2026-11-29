@@ -262,7 +262,7 @@ type biomeInvocation struct {
 // 两处都找不到时报工具缺失，不把命令交给 npx。npx 在包不存在时会输出 npm 的错误并
 // 返回非零，调用方无法把它和 biome 自己崩溃区分开，“没装工具”就会被报成扫描失败
 func biomeCommand(actx *Context) (biomeInvocation, error) {
-	if path, err := LookCandidates(actx.Runner, "biome", "biome.cmd"); err == nil {
+	if path, err := ResolveTool(actx, "biome", "biome.cmd"); err == nil {
 		return biomeInvocation{name: path}, nil
 	}
 	// 项目本地安装。包装后的 argv 是 `npx --no-install @biomejs/biome`，它会解析

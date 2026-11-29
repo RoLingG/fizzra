@@ -29,7 +29,7 @@ const props = defineProps<{ id: string }>()
 
 const router = useRouter()
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const { formatDate, formatRelative, languageLabel, triggerLabel } = useFormat()
 
@@ -298,6 +298,31 @@ async function copyCommand(text: string) {
 function firstCommandLine(hint: string | undefined): string {
   if (!hint) return ''
   return hint.split('\n')[0].trim()
+}
+
+// 按分析器名或缺失工具名查多渠道安装说明，缺失时返回空串不回显裸键名
+function preflightSteps(item: BlockedAnalyzer): string {
+  if (te(`system.toolHints.${item.name}`)) return t(`system.toolHints.${item.name}`)
+  for (const tool of item.missingTools ?? []) {
+    if (te(`system.toolHints.${tool}`)) return t(`system.toolHints.${tool}`)
+  }
+  return ''
+}
+
+// 先转义再替换反引号，顺序不能反
+function renderInlineCode(text: string): string {
+  const escaped = text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+  return escaped.replace(/`([^`]+)`/g, '<code>$1</code>')
+}
+
+/** 跳转到系统页的多渠道安装说明区 */
+function openSystemChannels() {
+  preflightOpen.value = false
+  void router.push({ name: 'system', hash: '#tool-channels' })
 }
 
 async function saveGate() {
@@ -1123,7 +1148,7 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
     <el-dialog
       v-model="preflightOpen"
       :title="t('project.preflightTitle')"
-      width="520px"
+      width="600px"
       class="dialog-centered"
       :close-on-click-modal="false"
     >
@@ -1159,6 +1184,16 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
               {{ t('common.copy') }}
             </el-button>
           </div>
+          <!-- steps 已由 renderInlineCode 转义，只能经 v-html 渲染 -->
+          <p v-if="preflightSteps(item)" class="pf-steps" v-html="renderInlineCode(preflightSteps(item))" />
+        </div>
+
+        <div class="pf-channels-tip">
+          <!-- 文案已由 renderInlineCode 转义 -->
+          <span class="pf-channels-text" v-html="renderInlineCode(t('project.preflightChannelsNote'))" />
+          <el-button link type="primary" size="small" @click="openSystemChannels">
+            {{ t('project.preflightChannelsLink') }}
+          </el-button>
         </div>
       </div>
 
@@ -1847,4 +1882,46 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
 .pf-cmd code::-webkit-scrollbar-track { background: transparent; }
 .pf-cmd code::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
 .pf-cmd code::-webkit-scrollbar-thumb { background: #8f8878; border-radius: 999px; }
+
+.pf-steps {
+  margin: var(--s-xs) 0 0;
+  font: var(--t-body-sm);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-muted);
+  white-space: pre-line;
+}
+
+.pf-steps :deep(code) {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  background: var(--surface-soft);
+  color: var(--text-body);
+}
+
+.pf-channels-tip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-xs);
+  padding: var(--s-xs) var(--s-sm);
+  border-radius: var(--r-sm);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.pf-channels-text :deep(code) {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: var(--r-xs);
+  background: var(--surface-card);
+  color: var(--text-body);
+}
 </style>

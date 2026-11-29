@@ -8,6 +8,7 @@ import type {
   AnalysisDetail,
   AnalyzerReadiness,
   CreateProjectInput,
+  DirListing,
   Envelope,
   Issue,
   IssueQuery,
@@ -110,6 +111,22 @@ export const systemApi = {
   /** 提交整份配置映射 */
   async setAnalyzerOptions(name: string, options: Record<string, string>): Promise<void> {
     await http.put(`/system/analyzers/${encodeURIComponent(name)}/options`, options)
+  },
+  /** 替换自定义工具目录并触发服务端立即重探，返回刷新后的 SystemInfo */
+  async setToolDirs(toolDirs: string[]): Promise<SystemInfo> {
+    const { data } = await http.put<Envelope<SystemInfo>>('/system/tool-dirs', { toolDirs })
+    return unwrap(data)
+  },
+  /** 清空探测缓存并重新探测全部外部工具 */
+  async reprobe(): Promise<SystemInfo> {
+    const { data } = await http.post<Envelope<SystemInfo>>('/system/reprobe')
+    return unwrap(data)
+  },
+  /** 列出服务端本机指定目录下的子文件夹，供自定义工具目录弹窗浏览选择 */
+  async listDirs(path?: string): Promise<DirListing> {
+    const params = path ? { path } : undefined
+    const { data } = await http.get<Envelope<DirListing>>('/system/dirs', { params })
+    return unwrap(data)
   },
 }
 

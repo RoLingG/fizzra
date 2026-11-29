@@ -129,6 +129,9 @@ func analyzerAvailableIn(projectPath, name string) bool {
 	if projectPath == "" {
 		return false
 	}
+	if findProjectTool(projectPath, name) != "" {
+		return true
+	}
 	return hasLocalBinIn(projectPath, name)
 }
 

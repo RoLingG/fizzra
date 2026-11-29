@@ -76,24 +76,30 @@ const analyzerOptionsPath = "scan.analyzerOptions"
 
 // knownAnalyzerOptionKeys 把每个分析器名映射到它接受的选项键
 //
-// 从分析器那边复制过来而不是导入：internal/analyzer 是很大的包，而配置层是所有
+// 新增或修改分析器选项时，这张表可能需要要手工同步。
+//
+// 从分析器那边复制过来而不是导入：internal/analyzer 是很大的包，而配置层是所有。
 // 东西都要加载的，为了回答「这个键合法吗」把它拖进来，会让配置依赖整个分析栈。
-// 代价是分析器新增选项时要同步这张表，否则该选项在 YAML 里静默不可用
+// 代价是分析器新增选项时要同步这张表，否则该选项在 YAML 里静默不可用。
 //
 // 两个要联网的分析器都列了 offline，与 scan.offline 的全局设置等价，配置与接口因此接受同一批键
 var knownAnalyzerOptionKeys = map[string][]string{
-	"ruff": {"style", "docstrings", "annotations", "copyright", "naming",
-		"pandas", "quotes", "todo"},
+	"ruff":        {"style", "docstrings", "annotations", "copyright", "naming", "pandas", "quotes", "todo"},
 	"cargo-audit": {"offline", "scoredTransitive"},
 	"govulncheck": {"offline"},
+	"osv-scanner": {"offline", "scoredTransitive"},
 	"biome":       {"css"},
-	"oxlint":      {"vuePlugin"},
+	"oxlint":      {"vuePlugin", "suspicious", "perf", "promise", "import", "react", "a11y", "node"},
+	"knip":        {"unusedExports", "unusedTypes"},
+	"gitleaks":    {"redact"},
+	"depcruise":   {"orphans", "typeOnlyCycles"},
+	"jscpd":       {"includeTests"},
 }
 
 // analyzerOptionProblems 校验 analyzerOptions 段中的一项，返回全部问题
 //
-// 名字必须是真实的分析器，键必须是该分析器声明过的。未知的分析器名几乎总是某个真实名字的拼写错误，
-// 而真实分析器下的未知键则是一个会加载但什么都不做的设置
+// 名字必须是真实的分析器，键必须是该分析器声明过的。
+// 未知的分析器名几乎总是某个真实名字的拼写错误，而真实分析器下的未知键则是一个会加载但什么都不做的设置
 //
 // 返回切片而不是单个 error，同一分析器下写了多个拼错的键时一次报全，用户不用改一个撞一个
 func analyzerOptionProblems(nameNode, valNode *yaml.Node) []error {

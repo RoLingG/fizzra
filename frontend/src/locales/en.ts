@@ -200,6 +200,34 @@ const en = {
           description:
             "Enable oxlint's Vue plugin (--vue-plugin), which adds the template-aware rules for .vue files. On by default: it adds the 31 Vue rules oxlint ships (measured: 111 → 142 rules) and no noise. Turning it off gives up those 31 checks; a .vue file's <script> block is linted either way.",
         },
+        suspicious: {
+          description:
+            "Enable oxlint's suspicious category (-W suspicious) to flag code that is likely wrong or bug-prone beyond strict correctness checks.",
+        },
+        perf: {
+          description:
+            "Enable oxlint's perf category (-W perf) to catch avoidable runtime allocations and slow idioms.",
+        },
+        promise: {
+          description:
+            "Enable oxlint's promise plugin (--promise-plugin) to check async/Promise handling patterns and missing returns.",
+        },
+        import: {
+          description:
+            "Enable oxlint's import plugin (--import-plugin) for ES module import correctness and export consistency checks.",
+        },
+        react: {
+          description:
+            "Enable oxlint's React plugin (--react-plugin) for JSX and React Hooks correctness rules.",
+        },
+        a11y: {
+          description:
+            "Enable oxlint's JSX accessibility plugin (--jsx-a11y-plugin) for ARIA and semantic HTML checks in JSX/TSX.",
+        },
+        node: {
+          description:
+            "Enable oxlint's Node.js plugin (--node-plugin) for Node runtime best practices and API checks.",
+        },
       },
     },
     tsc: {
@@ -217,6 +245,78 @@ const en = {
         css: {
           description:
             'Also check .css: unknown properties, duplicate declarations, empty blocks and !important. Note that Biome cannot read .scss or .less — not a configuration problem, it simply has no parser for them.',
+        },
+      },
+    },
+    knip: {
+      name: 'knip',
+      summary: 'JS/TS dead files, unused & unlisted dependencies',
+      description:
+        'Runs knip: unused files, unused or unlisted package.json dependencies, unresolved imports, and optionally unused exports and types across JS/TS projects.',
+      option: {
+        unusedExports: {
+          description:
+            'Report exported functions, variables and duplicate exports that are not imported anywhere in the project. Off by default to avoid noise in libraries or apps with dynamic entry points.',
+        },
+        unusedTypes: {
+          description:
+            'Report exported TypeScript types, interfaces, enums and namespace members that are not referenced anywhere. Off by default to keep findings focused on dead files and dependency hygiene.',
+        },
+      },
+    },
+    'osv-scanner': {
+      name: 'osv-scanner',
+      summary: 'JS/TS dependency vulnerabilities (CVE / GHSA via OSV)',
+      description:
+        'Runs Google OSV-Scanner against package-lock.json, pnpm-lock.yaml, yarn.lock and bun.lock to find known dependency vulnerabilities (CVE / GHSA).',
+      option: {
+        offline: {
+          description:
+            'Run osv-scanner with --offline using the local OSV database cache without making network requests. The global `offline` setting has the same effect on every analyzer.',
+        },
+        scoredTransitive: {
+          description:
+            'Count vulnerabilities in transitive dependencies against the quality score. Off by default: the project does not declare those packages directly, so they are always reported while this toggle controls whether they deduct from the score.',
+        },
+      },
+    },
+    gitleaks: {
+      name: 'gitleaks',
+      summary: 'Hardcoded secrets, API keys and private key detection',
+      description:
+        'Runs gitleaks across the workspace to detect hardcoded API keys, tokens, passwords and private keys using rules and entropy checks.',
+      option: {
+        redact: {
+          description:
+            'Pass --redact to gitleaks so matched secret values are masked before saving to the database or exporting reports. On by default for safety; turn off only when you need raw matched tokens locally.',
+        },
+      },
+    },
+    depcruise: {
+      name: 'depcruise',
+      summary: 'JS/TS circular dependency and module graph checks',
+      description:
+        'Runs dependency-cruiser in zero-config mode to detect circular module imports and optionally orphan modules across JS/TS projects.',
+      option: {
+        orphans: {
+          description:
+            'Report orphan modules that have neither incoming nor outgoing imports. Off by default to avoid noise on standalone entry scripts or config files.',
+        },
+        typeOnlyCycles: {
+          description:
+            'Include circular imports that consist solely of TypeScript `import type` edges. Off by default because type-only cycles are erased at compile time and cannot cause runtime initialization bugs.',
+        },
+      },
+    },
+    jscpd: {
+      name: 'jscpd',
+      summary: 'Token-based copy-paste and code clone detection',
+      description:
+        'Runs jscpd: token-based copy-paste and code clone detection across JavaScript, TypeScript, JSX/TSX, Vue and stylesheets.',
+      option: {
+        includeTests: {
+          description:
+            'Also check test and spec files (*.test.*, *.spec.*, __tests__/**) for duplicated code blocks. Off by default because test fixtures and setup code naturally repeat across cases.',
         },
       },
     },
@@ -685,6 +785,9 @@ const en = {
     preflightTitle: 'Before scanning',
     preflightLead:
       '{count} analyzer(s) cannot run. What they check will be skipped, so the score may read higher than it should.',
+    preflightChannelsNote:
+      'All external tools work without editing PATH: drop standalone binaries or unzipped release folders into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
+    preflightChannelsLink: 'View full install channels',
     preflightScanAnyway: 'Scan anyway',
     preflightCancel: 'Cancel',
     notFound: 'Project not found.',
@@ -812,65 +915,144 @@ const en = {
     needs: 'needs {tools}',
     notProbed: '(not probed)',
     detectsTools:
-      'Fizzra detects these tools on PATH at startup. Installing one needs no configuration — restart Fizzra and it becomes available.',
+      'Fizzra discovers these tools across PATH, its own tools/ folder, FIZZRA_TOOLS_DIR, and user package-manager bin folders at startup — restart Fizzra after adding a tool.',
     globalOnlyNote:
-      'These results are global. Tools a project ships itself (biome, tsc and friends under node_modules/.bin) do not appear here — open the project and press Scan to get the list for that project specifically.',
+      'This list reflects global discovery. Tools placed inside a specific project (`<project>/tools/`, `<project>/bin/`, `<project>/`, or `<project>/node_modules/.bin/`) are detected automatically when you open and scan that project.',
+    channelsHeading: 'Tool installation & discovery channels',
+    channelsIntro:
+      'All external analyzers share the same multi-channel discovery order. You can install via package managers, or download standalone binaries / archives from GitHub Releases and drop them into a tools/ folder — no system PATH edits required.',
+    channelsColChannel: 'Channel (priority)',
+    channelsColScope: 'Scope',
+    channelsColLocations: 'Supported locations',
+    channelScopeGlobal: 'Global',
+    channelScopeProject: 'Per-project',
+    channelPathTitle: '1. System PATH & user bin',
+    channelPathLocations:
+      'System `PATH`, plus automatic fallback to `GOBIN` / `GOPATH/bin` / `~/go/bin`, `~/.cargo/bin`, `~/.dotnet/tools`, `%APPDATA%\\npm`, and `~/.local/bin`.',
+    channelToolsDirTitle: '2. Custom & Fizzra tool dirs',
+    channelToolsDirLocations:
+      'Custom tool directories below / `scan.toolDirs` in `fizzra.yaml`, `FIZZRA_TOOLS_DIR`, and `tools/`, `_tools/`, `.tools/` folders (up to 2 levels under the `fizzra` binary dir or working dir, e.g. `demo/_tools/`) plus `bin/`. Supports standalone executables (`gitleaks.exe`, `osv-scanner.exe`, `phpstan.phar`) and up to 3 levels of unzipped release subfolders (`pmd-bin-*/bin/`, `spotbugs-*/bin/`).',
+    channelEnvHomeTitle: '3. Per-tool env var',
+    channelEnvHomeLocations:
+      'Uniform `FIZZRA_<TOOL>_HOME` for any tool (e.g. `FIZZRA_PMD_HOME`, `FIZZRA_SPOTBUGS_HOME`, `FIZZRA_OSV_SCANNER_HOME`, `FIZZRA_GITLEAKS_HOME`, `FIZZRA_CPPCHECK_HOME`, `FIZZRA_PHPSTAN_HOME`).',
+    channelProjectTitle: '4. Project-local folder',
+    channelProjectLocations:
+      'Named `tools/`, `_tools/`, or `.tools/` folders up to 2 levels inside the scanned repo (e.g. `<project>/tools/`, `<project>/demo/_tools/`, with up to 3 levels of unzipped subfolders), `<project>/bin/`, `<project>/` root, and `<project>/node_modules/.bin/` for npm devDependencies.',
+    channelsFootnote:
+      'Zero-PATH recommendation: drop downloaded executables or unzipped PMD/SpotBugs folders into `tools/` (or `_tools/`) next to `fizzra` / your working dir, or add any folder under Custom tool directories below and click Re-probe.',
+    toolDirsHeading: 'Custom tool directories',
+    toolDirsIntro:
+      'Add local directories containing external tools (absolute, relative, or `~`). Changes are persisted in SQLite and re-probed immediately without restarting Fizzra.',
+    toolDirsPlaceholder: 'Enter or paste a folder path (e.g. D:\\tools, ./demo/_tools), or click Browse',
+    toolDirsAdd: 'Add directory',
+    toolDirsBrowse: 'Browse…',
+    toolDirsReprobe: 'Re-probe',
+    toolDirsWorkDir: 'Working directory (base for relative paths):',
+    toolDirsExamples:
+      'Accepted formats: absolute path `D:\\tools` · relative `./demo/_tools` · home `~/tools` (quoted paths from Explorer "Copy as path" or a file path like `gitleaks.exe` are auto-normalized to its folder).',
+    toolDirsErrNotFound: 'Directory not found: "{path}" — check the path or click Browse to pick an existing folder.',
+    toolDirsErrFallback: 'Could not add directory: {reason}',
+    toolDirsEmpty: 'No custom directories configured yet (PATH, tools/, _tools/, and other default channels are still probed automatically).',
+    toolDirsSaved: 'Custom tool directories updated and re-probed.',
+    toolDirsReprobed: 'External tools re-probed.',
+    toolDirsRemove: 'Remove',
+    dirBrowserTitle: 'Select tool directory',
+    dirBrowserCurrent: 'Current folder',
+    dirBrowserUp: 'Up',
+    dirBrowserEmpty: 'No subfolders here — click "Use current folder" below to select it.',
+    dirBrowserSelect: 'Use current folder',
+    dirBrowserCancel: 'Cancel',
+    dirBrowserToolTag: 'tool dir',
     usedBy: 'used by {analyzers}',
     toolHints: {
+      'golangci-lint':
+        'Install via `go install` (auto-detected even if `~/go/bin` is not on PATH), or download the prebuilt binary from GitHub Releases and drop it into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`. Restart Fizzra afterwards.',
+      staticcheck:
+        'Install via `go install` (auto-detected from `GOPATH/bin` / `~/go/bin`), or drop a downloaded `staticcheck` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
+      gosec:
+        'Install via `go install` (auto-detected from `GOPATH/bin` / `~/go/bin`), or drop a downloaded `gosec` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
+      govulncheck:
+        'Install via `go install` (auto-detected from `GOPATH/bin` / `~/go/bin`), or place the binary in `<fizzra>/tools/` or `FIZZRA_TOOLS_DIR`.',
+      'cargo-audit':
+        'Install via `cargo install cargo-audit --locked` (auto-detected from `~/.cargo/bin`), or drop a downloaded `cargo-audit` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
+      ruff:
+        'Install via `pip install ruff` (also works through `python -m ruff`), or download the standalone `ruff` binary from GitHub Releases and drop it into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
       oxlint:
-        'Installed globally through npm; needs Node.js on the machine:\n' +
-        '1. Run the command above (or `brew install oxlint`);\n' +
-        '2. Make sure npm\'s global install directory is on the system PATH environment variable (`npm config get prefix` shows it; on Windows it is usually `%APPDATA%\\npm`);\n' +
-        '3. Restart Fizzra so it probes again.\n' +
-        'oxlint is not a Go module, so `go install` will not work. It checks out of the box with no configuration in the project.',
+        'Install via npm globally (`npm install -g oxlint`) or per-project (`npm i -D oxlint`), or drop a standalone `oxlint` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`:\n' +
+        '1. Global npm installs under `%APPDATA%\\npm` (Windows) and `PATH` are auto-detected;\n' +
+        '2. Restart Fizzra after a global install; per-project installs work immediately on scan.\n' +
+        'Checks out of the box with zero project config.',
       biome:
-        'Installed globally through npm; needs Node.js on the machine:\n' +
-        '1. Run the command above;\n' +
-        '2. Make sure npm\'s global install directory is on the system PATH environment variable (`npm config get prefix` shows it; on Windows it is usually `%APPDATA%\\npm`);\n' +
-        '3. Restart Fizzra so it probes again.\n' +
-        'The package name is scoped: the unscoped `biome` on npm is an unrelated, long-abandoned 0.3.x release.',
+        "Install via npm globally (`npm install -g {'@'}biomejs/biome`) or per-project (`npm i -D {'@'}biomejs/biome`), or download the standalone `biome` binary from GitHub Releases into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`:\n" +
+        "1. Note the scoped package name `{'@'}biomejs/biome` (unscoped `biome` on npm is an abandoned 0.3.x package);\n" +
+        '2. Global installs in `PATH`, `%APPDATA%\\npm`, or `tools/` are auto-detected after restarting Fizzra.',
       tsc:
         'This analyzer runs the compiler of the project being scanned, not a globally installed one:\n' +
         '1. Run the command above inside that project;\n' +
         '2. If the project has `.vue` files, install `vue-tsc` as well (`npm install --save-dev vue-tsc`);\n' +
         '3. The project needs a `tsconfig.json` (or `jsconfig.json`); type checking follows its strictness settings.\n' +
         'It is not installed globally on purpose: a different compiler would report something other than what that project sees at build time.',
+      knip:
+        'Install globally via `npm install -g knip` or per-project via `npm install --save-dev knip`:\n' +
+        '1. Global installs in `PATH` or `%APPDATA%\\npm` are auto-detected after restarting Fizzra;\n' +
+        '2. Per-project installs in `node_modules/.bin` work automatically when scanning that project.\n' +
+        'Works out of the box on standard JS/TS/Vite/Vue/React repositories without a knip.json.',
+      'osv-scanner':
+        'Standalone binary — works with zero PATH setup and no Go toolchain required:\n' +
+        '1. Option A (direct download): download the binary from GitHub Releases above, rename it to `osv-scanner.exe` (or `osv-scanner`) and drop it into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (or `<project>/`);\n' +
+        "2. Option B (package manager): run `go install github.com/google/osv-scanner/v2/cmd/osv-scanner{'@'}latest` or `brew install osv-scanner` (`~/go/bin` is auto-detected even if not on PATH);\n" +
+        '3. Restart Fizzra if installed globally.\n' +
+        'Supports package-lock.json, pnpm-lock.yaml, yarn.lock and bun.lock in one pass.',
+      gitleaks:
+        'Standalone binary — works with zero PATH setup and no Go toolchain required:\n' +
+        '1. Option A (direct download): download the release archive from GitHub Releases above and drop `gitleaks.exe` (or the unzipped folder) into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (or `<project>/`);\n' +
+        "2. Option B (package manager): run `go install github.com/zricethezav/gitleaks/v8{'@'}latest` or `brew install gitleaks` (`~/go/bin` is auto-detected even if not on PATH);\n" +
+        '3. Restart Fizzra if installed globally.\n' +
+        'Scans working tree files with --redact enabled by default so raw secrets are never persisted.',
+      depcruise:
+        'Install globally via `npm install -g dependency-cruiser` or per-project via `npm install --save-dev dependency-cruiser`:\n' +
+        '1. Global installs in `PATH` or `%APPDATA%\\npm` are auto-detected after restarting Fizzra;\n' +
+        '2. Per-project installs in `node_modules/.bin` work automatically when scanning that project.\n' +
+        'Fizzra runs it with --no-config so circular imports are detected even when the repository has no .dependency-cruiser.js.',
+      jscpd:
+        'Install globally via `npm install -g jscpd` or per-project via `npm install --save-dev jscpd`:\n' +
+        '1. Global installs in `PATH` or `%APPDATA%\\npm` are auto-detected after restarting Fizzra;\n' +
+        '2. Per-project installs in `node_modules/.bin` work automatically when scanning that project.\n' +
+        'Reports are written to an isolated temporary directory and cleaned up automatically.',
       pmd:
-        'Ships as a zip, so nothing installs it for you:\n' +
-        '1. Download `pmd-dist-*.zip` from the address above;\n' +
-        '2. Unzip it anywhere;\n' +
-        '3. Add the unzipped `pmd-bin-*/bin` to the system PATH environment variable, or point `FIZZRA_PMD_HOME` at the `pmd-bin-*` folder.\n' +
+        'Ships as a zip — no PATH edit needed:\n' +
+        '1. Download `pmd-dist-*.zip` from GitHub Releases above;\n' +
+        '2. Unzip the `pmd-bin-*` folder directly into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (alternatively set `FIZZRA_PMD_HOME` or add `pmd-bin-*/bin` to `PATH`);\n' +
+        '3. Restart Fizzra if installed globally.\n' +
         'Requires a JDK 17 or newer on PATH.',
       spotbugs:
-        'Ships as a zip, so nothing installs it for you:\n' +
-        '1. Download `spotbugs-*.zip` from the address above;\n' +
-        '2. Unzip it anywhere;\n' +
-        '3. Add the unzipped `spotbugs-*/bin` to the system PATH environment variable, or point `FIZZRA_SPOTBUGS_HOME` at the `spotbugs-*` folder.\n' +
+        'Ships as a zip — no PATH edit needed:\n' +
+        '1. Download `spotbugs-*.zip` from GitHub Releases above;\n' +
+        '2. Unzip the `spotbugs-*` folder directly into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (alternatively set `FIZZRA_SPOTBUGS_HOME` or add `spotbugs-*/bin` to `PATH`);\n' +
+        '3. Restart Fizzra if installed globally.\n' +
         'Requires a JDK 17 or newer on PATH. It analyses compiled output, so build the project before scanning.',
       cppcheck:
-        'Download the latest `.msi` from the Releases page at the address above and run it:\n' +
-        'The installer adds cppcheck to the system PATH environment variable; restart Fizzra afterwards so it probes again.\n' +
+        'Install via the `.msi` installer (adds `PATH`), or place a portable `cppcheck` folder/binary in `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, `FIZZRA_CPPCHECK_HOME`, or `<project>/tools/`:\n' +
+        'Restart Fizzra afterwards so it probes again.\n' +
         'Needs no compilation database and no build step.',
       'clang-tidy':
-        'Installed through pip, so the machine needs Python first:\n' +
-        '1. Run the command above;\n' +
-        '2. Make sure Python\'s Scripts folder is on the system PATH environment variable;\n' +
-        '3. Restart Fizzra so it probes again.\n' +
+        'Install via `pip install clang-tidy` (or LLVM release package), or place the `clang-tidy` binary in `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`:\n' +
+        'Restart Fizzra afterwards so it probes again.\n' +
         'Analysing C++ also needs a C/C++ standard library on the machine (Visual Studio or MinGW provides one); plain C does not.',
       roslynator:
         'Installed as a .NET global tool; needs the .NET SDK 8 or newer first:\n' +
-        '1. Run the command above;\n' +
-        '2. Make sure `%USERPROFILE%\\.dotnet\\tools` is on the system PATH environment variable (`dotnet tool install --global` normally adds it);\n' +
+        '1. Run the command above (`~/.dotnet/tools` is auto-detected even if not on PATH);\n' +
+        '2. Or place the binary in `<fizzra>/tools/` / `FIZZRA_TOOLS_DIR`;\n' +
         '3. Restart Fizzra so it probes again.\n' +
         'Adds no NuGet package to the project and does not modify the `.csproj`.',
       phpstan:
-        'Download `phpstan.phar` from the Releases page at the address above; needs PHP 7.4 or newer on the machine:\n' +
-        '1. Put `phpstan.phar` in any directory and add that directory to the system PATH environment variable so it can be called globally;\n' +
-        '2. Make sure the PHP interpreter is also on the system PATH environment variable (`php -v` must report 7.4 or newer);\n' +
-        '3. Restart Fizzra so it probes again.\n' +
+        'Download `phpstan.phar` from GitHub Releases above (requires PHP 7.4+ on PATH) — no PATH edit needed for the phar:\n' +
+        '1. Drop `phpstan.phar` directly into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, `FIZZRA_PHPSTAN_HOME`, or `<project>/tools/` (or `<project>/`);\n' +
+        '2. Make sure `php -v` reports 7.4 or newer;\n' +
+        '3. Restart Fizzra if placed globally.\n' +
         'Composer works too: `composer global require phpstan/phpstan`.',
     },
-    allAvailable: 'External tools on PATH are ready',
+    allAvailable: 'Global external tools are ready',
     allAvailableSub:
       'That does not mean every project can run every check: tools installed per project are supplied by the project.',
     ciBody:

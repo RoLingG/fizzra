@@ -44,6 +44,13 @@ func (r *ExecRunner) WithEnv(kv ...string) *ExecRunner {
 	return r
 }
 
+// ResetCache 清空已缓存的 LookPath 结果，供运行时修改自定义工具目录或手动重新探测时调用
+func (r *ExecRunner) ResetCache() {
+	r.mu.Lock()
+	r.cache = map[string]toolProbe{}
+	r.mu.Unlock()
+}
+
 // LookPath 检查某个二进制文件是否存在，并把结果缓存下来
 // 一次运行里分析器会反复探测同一批工具
 func (r *ExecRunner) LookPath(name string) (string, error) {
@@ -54,14 +61,21 @@ func (r *ExecRunner) LookPath(name string) (string, error) {
 	}
 	r.mu.Unlock()
 
+	// 优先系统 PATH，未命中时回退到统一的多渠道全局目录
+	// （FIZZRA_TOOLS_DIR、fizzra 同级及 tools/、FIZZRA_*_HOME、包管理器用户 bin）
 	path, err := exec.LookPath(name)
+	if err != nil {
+		if fallback := findGlobalToolFallback(name); fallback != "" {
+			path, err = fallback, nil
+		}
+	}
 
 	r.mu.Lock()
 	r.cache[name] = toolProbe{path: path, err: err}
 	r.mu.Unlock()
 
 	if err != nil {
-		return "", fmt.Errorf("%s not found in PATH: %w", name, err)
+		return "", fmt.Errorf("%s not found in PATH or Fizzra tool directories: %w", name, err)
 	}
 	return path, nil
 }
@@ -107,7 +121,18 @@ func (r *ExecRunner) Run(ctx context.Context, dir, name string, args ...string) 
 		defer cancel()
 	}
 
-	cmd := exec.CommandContext(ctx, name, args...)
+	resolved := name
+	if !strings.ContainsAny(name, `/\`) {
+		if p, err := r.LookPath(name); err == nil && p != "" {
+			resolved = p
+		} else if dir != "" {
+			if p := findProjectTool(dir, name); p != "" {
+				resolved = p
+			}
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, resolved, args...)
 	cmd.Dir = dir
 	if len(r.env) > 0 {
 		cmd.Env = append(cmd.Environ(), r.env...)

@@ -84,6 +84,11 @@ type ScanConfig struct {
 	// 而一个每当工具新增选项就得改的结构体，就是个会过时的结构体。取值用字符串，
 	// 这样拼错会变成启动错误而不是静默的零值
 	AnalyzerOptions map[string]map[string]string `yaml:"analyzerOptions"`
+
+	// ToolDirs 指定额外的外部工具目录（支持绝对路径、相对路径和 ~）
+	// 放在这里的目录会优先被全局探测，目录内支持最多 3 层解压子目录（如 pmd-bin-*/bin/），
+	// 也可以在系统页运行时增删并立即重新探测，无需重启。
+	ToolDirs []string `yaml:"toolDirs"`
 }
 
 // AnalyzerOption 返回某个逐分析器设置，未设置时返回 fallback
@@ -577,6 +582,32 @@ func (c *Config) normalizeScan(def ScanConfig) {
 	}
 	if c.Scan.MaxIssues <= 0 {
 		c.Scan.MaxIssues = def.MaxIssues
+	}
+
+	if len(c.Scan.ToolDirs) > 0 {
+		cleaned := make([]string, 0, len(c.Scan.ToolDirs))
+		seen := make(map[string]bool, len(c.Scan.ToolDirs))
+		for _, raw := range c.Scan.ToolDirs {
+			s := strings.TrimSpace(raw)
+			if s == "" {
+				continue
+			}
+			if s == "~" {
+				if home, err := os.UserHomeDir(); err == nil && home != "" {
+					s = home
+				}
+			} else if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+				if home, err := os.UserHomeDir(); err == nil && home != "" {
+					s = filepath.Join(home, s[2:])
+				}
+			}
+			s = filepath.Clean(s)
+			if !seen[s] {
+				seen[s] = true
+				cleaned = append(cleaned, s)
+			}
+		}
+		c.Scan.ToolDirs = cleaned
 	}
 }
 

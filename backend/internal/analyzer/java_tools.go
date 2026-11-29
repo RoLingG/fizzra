@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -169,15 +168,8 @@ type pmdInvocation struct {
 
 // pmdCommand 定位 PMD，先 PATH，再看 FIZZRA_PMD_HOME 指向的发行版目录
 func pmdCommand(actx *Context) (pmdInvocation, error) {
-	if path, err := LookCandidates(actx.Runner, "pmd", "pmd.bat"); err == nil {
+	if path, err := ResolveTool(actx, "pmd", "pmd.bat"); err == nil {
 		return pmdInvocation{name: path}, nil
-	}
-	if home := toolHome("FIZZRA_PMD_HOME"); home != "" {
-		for _, name := range []string{filepath.Join(home, "bin", "pmd.bat"), filepath.Join(home, "bin", "pmd")} {
-			if fileExists(name) {
-				return pmdInvocation{name: name}, nil
-			}
-		}
 	}
 	return pmdInvocation{}, ErrToolUnavailable("pmd")
 }

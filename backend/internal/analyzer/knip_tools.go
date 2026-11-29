@@ -1,0 +1,352 @@
+package analyzer
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+// JavaScript 与 TypeScript 死代码与依赖卫生分析，基于 Knip
+//
+// oxlint 与 Biome 都是单文件级静态分析，无法判断一个文件、导出或 package.json 依赖
+// 在整个项目里究竟有没有被引用；Knip 构建全项目模块依赖图并内置 100+ 框架/构建工具
+// 插件（Vite、Vue、React、Next、Vitest 等），零配置即可识别死文件、僵尸依赖与未声明依赖。
+//
+// 版本兼容：Knip v5 将未使用文件放在顶层 `files` 数组，v6 起统一移入 `issues[].files`。
+// 本分析器同时兼容两种 JSON 结构，避免用户升级 Knip 后静默漏报。
+
+// KnipAnalyzer 运行 knip 检查未使用的文件、依赖与导出
+type KnipAnalyzer struct{ javascriptOnly }
+
+// NewKnipAnalyzer 构造该分析器
+func NewKnipAnalyzer() Analyzer { return &KnipAnalyzer{} }
+
+func (a *KnipAnalyzer) Name() string { return "knip" }
+
+func (a *KnipAnalyzer) Description() string {
+	return "Runs knip: unused files, unused or unlisted package.json dependencies, unresolved imports, and optionally unused exports and types across JS/TS projects."
+}
+
+func (a *KnipAnalyzer) Category() string   { return "maintainability" }
+func (a *KnipAnalyzer) Requires() []string { return []string{"knip"} }
+
+func (a *KnipAnalyzer) InstallHint() string {
+	return "npm install -g knip"
+}
+
+// ProbeCommands 同时认全局二进制和通过 npx 调用的项目本地安装
+func (a *KnipAnalyzer) ProbeCommands() [][]string {
+	return [][]string{{"knip"}, {"npx", "--no-install", "knip"}}
+}
+
+// AvailableIn 报告给定项目能否运行 knip（全局 PATH 或项目 node_modules/.bin）
+func (a *KnipAnalyzer) AvailableIn(projectPath string) bool {
+	return analyzerAvailableIn(projectPath, "knip")
+}
+
+// Options 将容易产生噪音的细粒度检查做成面板开关
+//
+// 未使用文件、未使用依赖和未声明依赖信噪比极高，默认始终报告；
+// 未使用的导出与类型在组件库、公共工具包和非标准入口项目里误报偏多，默认关闭，按需开启。
+func (a *KnipAnalyzer) Options() []DescriptorOption {
+	return []DescriptorOption{
+		{
+			Key:     "unusedExports",
+			Default: false,
+			Description: "Report exported functions, variables and duplicate exports that are not imported anywhere in the project. " +
+				"Off by default to avoid noise in libraries or apps with dynamic entry points.",
+		},
+		{
+			Key:     "unusedTypes",
+			Default: false,
+			Description: "Report exported TypeScript types, interfaces, enums and namespace members that are not referenced anywhere. " +
+				"Off by default to keep findings focused on dead files and dependency hygiene.",
+		},
+	}
+}
+
+// knipReport 同时兼容 Knip v5（顶层 files）和 v6+（全部归入 issues）的 JSON 输出
+type knipReport struct {
+	// Files 仅出现在 Knip v5 输出中，值为相对项目根的路径列表
+	Files  []string         `json:"files"`
+	Issues []knipFileReport `json:"issues"`
+}
+
+// knipFileReport 表示单个文件上的所有 Knip 发现
+type knipFileReport struct {
+	File                     string           `json:"file"`
+	Files                    []knipIssueItem  `json:"files"`
+	Subpaths                 []knipIssueItem  `json:"subpaths"`
+	Dependencies             []knipIssueItem  `json:"dependencies"`
+	DevDependencies          []knipIssueItem  `json:"devDependencies"`
+	OptionalPeerDependencies []knipIssueItem  `json:"optionalPeerDependencies"`
+	Unlisted                 []knipIssueItem  `json:"unlisted"`
+	Binaries                 []knipIssueItem  `json:"binaries"`
+	Unresolved               []knipIssueItem  `json:"unresolved"`
+	Exports                  []knipIssueItem  `json:"exports"`
+	Types                    []knipIssueItem  `json:"types"`
+	NSExports                []knipIssueItem  `json:"nsExports"`
+	NSTypes                  []knipIssueItem  `json:"nsTypes"`
+	EnumMembers              []knipIssueItem  `json:"enumMembers"`
+	NamespaceMembers         []knipIssueItem  `json:"namespaceMembers"`
+	Duplicates               [][]knipIssueItem `json:"duplicates"`
+}
+
+// knipIssueItem 表示一条具体的 Knip 发现项
+type knipIssueItem struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Line      int    `json:"line"`
+	Col       int    `json:"col"`
+}
+
+type knipInvocation struct {
+	name string
+	args []string
+}
+
+func knipCommand(actx *Context) (knipInvocation, error) {
+	if path, err := ResolveTool(actx, "knip", "knip.cmd"); err == nil {
+		return knipInvocation{name: path}, nil
+	}
+	if hasLocalBin(actx, "knip") {
+		return knipInvocation{name: "npx", args: []string{"--no-install", "knip"}}, nil
+	}
+	return knipInvocation{}, ErrToolUnavailable("knip")
+}
+
+func knipArgs(base []string) []string {
+	args := append([]string{}, base...)
+	return append(args, "--reporter", "json", "--no-progress")
+}
+
+func (a *KnipAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
+	invocation, err := knipCommand(actx)
+	if err != nil {
+		return nil, err
+	}
+
+	if !actx.Files.Exists("package.json") {
+		return nil, ErrNothingToCheck("no package.json found in project root")
+	}
+
+	args := knipArgs(invocation.args)
+	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, invocation.name, args...)
+	if err != nil {
+		if IsTimeout(err) {
+			return nil, err
+		}
+		var exit *ExitError
+		if !errors.As(err, &exit) || jsonPayload(out) == nil {
+			return nil, fmt.Errorf("knip failed: %w", err)
+		}
+		actx.Log.Debug("knip exited non-zero with report", "err", err)
+	}
+
+	payload := jsonPayload(out)
+	if payload == nil {
+		return nil, nil
+	}
+
+	var report knipReport
+	if err := json.Unmarshal(payload, &report); err != nil {
+		return nil, fmt.Errorf("parse knip output: %w", err)
+	}
+
+	includeExports := actx.OptionBool(a.Name(), "unusedExports", false)
+	includeTypes := actx.OptionBool(a.Name(), "unusedTypes", false)
+	return parseKnipReport(report, actx, a.Name(), includeExports, includeTypes), nil
+}
+
+// parseKnipReport 将 Knip v5/v6 报告转换成统一 Issue 切片
+func parseKnipReport(report knipReport, actx *Context, analyzerName string, includeExports, includeTypes bool) []Issue {
+	var snippets *SnippetReader
+	if actx != nil && actx.Files != nil {
+		snippets = NewSnippetReader(actx.Files)
+	}
+	projectPath := ""
+	if actx != nil {
+		projectPath = actx.ProjectPath
+	}
+
+	var issues []Issue
+	seenUnusedFiles := map[string]bool{}
+
+	addUnusedFile := func(rawPath string) {
+		rel := normalizeKnipPath(rawPath, projectPath)
+		if rel == "" || seenUnusedFiles[rel] {
+			return
+		}
+		seenUnusedFiles[rel] = true
+		issues = append(issues, Issue{
+			Analyzer: analyzerName,
+			Rule:     "knip/unused-file",
+			Severity: SeverityWarning,
+			Message:  fmt.Sprintf("unused file %s is not imported from any entry point", rel),
+			Advice:   "Remove this file if it is obsolete, or wire it into an entry point / knip config if it is loaded dynamically.",
+			File:     rel,
+			Line:     1,
+			DocURL:   "https://knip.dev/reference/issue-types#files",
+		})
+	}
+
+	// Knip v5 顶层 files 列表
+	for _, f := range report.Files {
+		addUnusedFile(f)
+	}
+
+	for _, entry := range report.Issues {
+		file := normalizeKnipPath(entry.File, projectPath)
+
+		// Knip v6 归入 issues[].files 的未使用文件
+		for _, item := range entry.Files {
+			target := item.Name
+			if target == "" {
+				target = entry.File
+			}
+			addUnusedFile(target)
+		}
+
+		// 依赖相关：高信噪比，默认始终开启
+		for _, item := range entry.Dependencies {
+			issues = append(issues, knipItemIssue(analyzerName, "knip/unused-dependency", SeverityWarning,
+				fmt.Sprintf("unused dependency %q in %s", item.Name, file),
+				fmt.Sprintf("Remove %q from dependencies if it is no longer needed.", item.Name),
+				file, item, snippets, "https://knip.dev/reference/issue-types#dependencies"))
+		}
+		for _, item := range entry.DevDependencies {
+			issues = append(issues, knipItemIssue(analyzerName, "knip/unused-dev-dependency", SeverityInfo,
+				fmt.Sprintf("unused devDependency %q in %s", item.Name, file),
+				fmt.Sprintf("Remove %q from devDependencies if it is no longer used by build or test tooling.", item.Name),
+				file, item, snippets, "https://knip.dev/reference/issue-types#dependencies"))
+		}
+		for _, item := range entry.OptionalPeerDependencies {
+			issues = append(issues, knipItemIssue(analyzerName, "knip/optional-peer-dependency", SeverityInfo,
+				fmt.Sprintf("referenced optional peerDependency %q in %s", item.Name, file),
+				fmt.Sprintf("Verify whether %q should be listed as a regular dependency.", item.Name),
+				file, item, snippets, "https://knip.dev/reference/issue-types#dependencies"))
+		}
+		for _, item := range entry.Unlisted {
+			issues = append(issues, knipItemIssue(analyzerName, "knip/unlisted-dependency", SeverityError,
+				fmt.Sprintf("unlisted dependency %q is imported in %s without being declared in package.json", item.Name, file),
+				fmt.Sprintf("Add %q to package.json dependencies so installs do not rely on phantom hoisting.", item.Name),
+				file, item, snippets, "https://knip.dev/reference/issue-types#unlisted"))
+		}
+		for _, item := range entry.Binaries {
+			issues = append(issues, knipItemIssue(analyzerName, "knip/unlisted-binary", SeverityWarning,
+				fmt.Sprintf("unlisted binary %q is invoked in %s without a matching package.json dependency", item.Name, file),
+				fmt.Sprintf("Declare the package providing %q in devDependencies so builds are reproducible.", item.Name),
+				file, item, snippets, "https://knip.dev/reference/issue-types#binaries"))
+		}
+		for _, item := range entry.Unresolved {
+			issues = append(issues, knipItemIssue(analyzerName, "knip/unresolved-import", SeverityError,
+				fmt.Sprintf("unresolved import %q in %s", item.Name, file),
+				"Fix the import specifier or install the missing module.",
+				file, item, snippets, "https://knip.dev/reference/issue-types#unresolved"))
+		}
+		for _, item := range entry.Subpaths {
+			issues = append(issues, knipItemIssue(analyzerName, "knip/unused-subpath", SeverityInfo,
+				fmt.Sprintf("unused package export subpath %q in %s", item.Name, file),
+				"Remove obsolete export subpaths from package.json if they are not part of the public API.",
+				file, item, snippets, "https://knip.dev/reference/issue-types#subpaths"))
+		}
+
+		if includeExports {
+			for _, item := range entry.Exports {
+				issues = append(issues, knipItemIssue(analyzerName, "knip/unused-export", SeverityInfo,
+					fmt.Sprintf("unused export %q", knipSymbolLabel(item)),
+					"Remove the `export` keyword or delete the dead symbol if nothing outside this file consumes it.",
+					file, item, snippets, "https://knip.dev/reference/issue-types#exports"))
+			}
+			for _, item := range entry.NSExports {
+				issues = append(issues, knipItemIssue(analyzerName, "knip/unused-ns-export", SeverityInfo,
+					fmt.Sprintf("unused namespace export %q", knipSymbolLabel(item)),
+					"Remove the unused member from the exported namespace.",
+					file, item, snippets, "https://knip.dev/reference/issue-types#nsexports"))
+			}
+			for _, group := range entry.Duplicates {
+				if len(group) == 0 {
+					continue
+				}
+				names := make([]string, 0, len(group))
+				for _, g := range group {
+					if g.Name != "" {
+						names = append(names, g.Name)
+					}
+				}
+				issues = append(issues, knipItemIssue(analyzerName, "knip/duplicate-export", SeverityInfo,
+					fmt.Sprintf("duplicate exports pointing to the same symbol: %s", strings.Join(names, ", ")),
+					"Keep a single canonical export name to avoid redundant API surface.",
+					file, group[0], snippets, "https://knip.dev/reference/issue-types#duplicates"))
+			}
+		}
+
+		if includeTypes {
+			for _, item := range entry.Types {
+				issues = append(issues, knipItemIssue(analyzerName, "knip/unused-type", SeverityInfo,
+					fmt.Sprintf("unused exported type %q", knipSymbolLabel(item)),
+					"Remove the `export` modifier or delete the unused type declaration.",
+					file, item, snippets, "https://knip.dev/reference/issue-types#types"))
+			}
+			for _, item := range entry.NSTypes {
+				issues = append(issues, knipItemIssue(analyzerName, "knip/unused-ns-type", SeverityInfo,
+					fmt.Sprintf("unused exported namespace type %q", knipSymbolLabel(item)),
+					"Remove the unused type from the exported namespace.",
+					file, item, snippets, "https://knip.dev/reference/issue-types#nstypes"))
+			}
+			for _, item := range entry.EnumMembers {
+				issues = append(issues, knipItemIssue(analyzerName, "knip/unused-enum-member", SeverityInfo,
+					fmt.Sprintf("unused enum member %q", knipSymbolLabel(item)),
+					"Remove the unused enum member if it is not part of a serialized external protocol.",
+					file, item, snippets, "https://knip.dev/reference/issue-types#enummembers"))
+			}
+			for _, item := range entry.NamespaceMembers {
+				issues = append(issues, knipItemIssue(analyzerName, "knip/unused-namespace-member", SeverityInfo,
+					fmt.Sprintf("unused namespace member %q", knipSymbolLabel(item)),
+					"Remove the unused member from the exported namespace.",
+					file, item, snippets, "https://knip.dev/reference/issue-types#namespacemembers"))
+			}
+		}
+	}
+
+	return issues
+}
+
+func knipItemIssue(analyzerName, rule, severity, message, advice, file string, item knipIssueItem, snippets *SnippetReader, docURL string) Issue {
+	code := ""
+	if snippets != nil && item.Line > 0 && file != "" {
+		code = snippets.Line(file, item.Line)
+	}
+	return Issue{
+		Analyzer: analyzerName,
+		Rule:     rule,
+		Severity: severity,
+		Message:  message,
+		Advice:   advice,
+		File:     file,
+		Line:     item.Line,
+		Column:   item.Col,
+		Code:     code,
+		DocURL:   docURL,
+	}
+}
+
+func knipSymbolLabel(item knipIssueItem) string {
+	if item.Namespace != "" {
+		return item.Namespace + "." + item.Name
+	}
+	return item.Name
+}
+
+func normalizeKnipPath(path, projectPath string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if projectPath != "" && filepath.IsAbs(path) {
+		return relToProject(path, projectPath)
+	}
+	return strings.TrimPrefix(filepath.ToSlash(path), "./")
+}

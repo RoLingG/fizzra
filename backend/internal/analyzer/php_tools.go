@@ -3,8 +3,6 @@ package analyzer
 import (
 	"encoding/json"
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
@@ -56,18 +54,9 @@ func (a *PhpstanAnalyzer) AvailableIn(projectPath string) bool {
 	if projectPath == "" {
 		return false
 	}
-	// PATH 上有独立二进制，或 FIZZRA_PHPSTAN_HOME 里有 phar，才算装了本体
-	hasTool := lookPathAny("phpstan", "phpstan.bat", "phpstan.phar")
-	if !hasTool {
-		if home := toolHome("FIZZRA_PHPSTAN_HOME"); home != "" {
-			for _, cand := range []string{"phpstan.phar", "phpstan"} {
-				if fileExists(filepath.Join(home, cand)) {
-					hasTool = true
-					break
-				}
-			}
-		}
-	}
+	// 全局多渠道（PATH / FIZZRA_TOOLS_DIR / fizzra tools/ / FIZZRA_PHPSTAN_HOME）或项目内 tools/
+	hasTool := lookPathAny("phpstan", "phpstan.bat", "phpstan.phar") ||
+		findProjectTool(projectPath, "phpstan", "phpstan.bat", "phpstan.phar") != ""
 	if !hasTool {
 		return false
 	}
@@ -75,11 +64,10 @@ func (a *PhpstanAnalyzer) AvailableIn(projectPath string) bool {
 	return lookPathAny("php", "php.exe")
 }
 
-// lookPathAny 报告候选名里是否有一个能在 PATH 上解析，供拿不到 Runner 的
-// 可用性检查使用
+// lookPathAny 报告候选名里是否有一个能在全局多渠道中解析，供拿不到 Runner 的可用性检查使用
 func lookPathAny(names ...string) bool {
 	for _, name := range names {
-		if _, err := exec.LookPath(name); err == nil {
+		if findGlobalTool(name) != "" {
 			return true
 		}
 	}
@@ -176,24 +164,15 @@ type phpstanInvocation struct {
 
 // phpstanCommand 定位 PHPStan：先 PATH 上的独立二进制，再 FIZZRA_PHPSTAN_HOME 里的 phar
 func phpstanCommand(actx *Context) (phpstanInvocation, error) {
-	if path, err := LookCandidates(actx.Runner, "phpstan", "phpstan.bat", "phpstan.phar"); err == nil {
+	if path, err := ResolveTool(actx, "phpstan", "phpstan.bat", "phpstan.phar"); err == nil {
 		return phpstanInvocation{name: path}, nil
-	}
-
-	if home := toolHome("FIZZRA_PHPSTAN_HOME"); home != "" {
-		for _, cand := range []string{"phpstan.phar", "phpstan"} {
-			p := filepath.Join(home, cand)
-			if fileExists(p) {
-				return phpstanInvocation{name: p}, nil
-			}
-		}
 	}
 	return phpstanInvocation{}, ErrToolUnavailable("phpstan")
 }
 
 // phpInterpreter 找可用的 PHP 解释器
 func phpInterpreter(actx *Context) (string, error) {
-	if path, err := LookCandidates(actx.Runner, "php", "php.exe"); err == nil {
+	if path, err := ResolveTool(actx, "php", "php.exe"); err == nil {
 		return path, nil
 	}
 	return "", ErrToolUnavailable("php")

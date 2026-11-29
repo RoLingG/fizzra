@@ -30,6 +30,11 @@ func DefaultRegistry() *Registry {
 	r.Register(func() Analyzer { return NewOxlintAnalyzer() })
 	r.Register(func() Analyzer { return NewTscAnalyzer() })
 	r.Register(func() Analyzer { return NewBiomeAnalyzer() })
+	r.Register(func() Analyzer { return NewKnipAnalyzer() })
+	r.Register(func() Analyzer { return NewOsvScannerAnalyzer() })
+	r.Register(func() Analyzer { return NewGitleaksAnalyzer() })
+	r.Register(func() Analyzer { return NewDepcruiseAnalyzer() })
+	r.Register(func() Analyzer { return NewJscpdAnalyzer() })
 	r.Register(func() Analyzer { return NewClippyAnalyzer() })
 	r.Register(func() Analyzer { return NewRustfmtAnalyzer() })
 	r.Register(func() Analyzer { return NewCargoAuditAnalyzer() })
@@ -73,6 +78,7 @@ func (a *Availability) Probe(registry *Registry) map[string]ToolStatus {
 	// 能通过模块运行器调到的分析器会自报命令，
 	// 探测反映的是扫描实际能做到什么，而不是 PATH 上直接有什么
 	seen := map[string]bool{}
+	a.tools = map[string]ToolStatus{}
 	for _, factory := range registry.factoriesSnapshot() {
 		analyzer := factory()
 		if p, ok := analyzer.(Probeable); ok {
@@ -96,6 +102,14 @@ func (a *Availability) Probe(registry *Registry) map[string]ToolStatus {
 		}
 	}
 	return a.snapshot()
+}
+
+// Reprobe 清空底层 runner 的路径缓存并重新探测全部工具（供运行时修改工具目录或手动刷新时调用）
+func (a *Availability) Reprobe(registry *Registry) map[string]ToolStatus {
+	if resetter, ok := a.runner.(interface{ ResetCache() }); ok {
+		resetter.ResetCache()
+	}
+	return a.Probe(registry)
 }
 
 // factoriesSnapshot 返回已注册的构造函数，在锁内复制一份，这样探测器构建分析器时不必持锁
@@ -318,6 +332,14 @@ func ReadinessInProject(registry *Registry, avail *Availability, lang, projectPa
 		an := registry.byName(out[i].Name)
 		ps, ok := an.(ProjectScoped)
 		if !ok {
+			// 非 ProjectScoped 分析器若全局未命中，再检查被扫描项目内是否自带了二进制
+			// （<project>/tools/、<project>/bin/ 或 <project>/ 根目录）
+			if !out[i].Ready && projectProvidesAnalyzer(an, out[i].Requires, projectPath) {
+				out[i].Ready = true
+				out[i].MissingTools = []string{}
+				out[i].ProbeMissing = false
+				out[i].InstallHint = ""
+			}
 			continue
 		}
 		if ps.AvailableIn(projectPath) {

@@ -275,18 +275,8 @@ type spotBugsInvocation struct {
 // 必须用 .bat/脚本入口而不是 lib/spotbugs.jar，4.x 的两个前端语法不兼容，直接跑
 // jar 是老式驱动，认不出 analyze 之类的子命令
 func spotBugsCommand(actx *Context) (spotBugsInvocation, error) {
-	if path, err := LookCandidates(actx.Runner, "spotbugs", "spotbugs.bat"); err == nil {
+	if path, err := ResolveTool(actx, "spotbugs", "spotbugs.bat"); err == nil {
 		return spotBugsInvocation{name: path}, nil
-	}
-	if home := toolHome("FIZZRA_SPOTBUGS_HOME"); home != "" {
-		for _, name := range []string{
-			filepath.Join(home, "bin", "spotbugs.bat"),
-			filepath.Join(home, "bin", "spotbugs"),
-		} {
-			if fileExists(name) {
-				return spotBugsInvocation{name: name}, nil
-			}
-		}
 	}
 	return spotBugsInvocation{}, ErrToolUnavailable("spotbugs")
 }

@@ -132,7 +132,9 @@ if (missing.length) console.log(`        missing: ${missing.join(', ')}`)
 const ANALYZERS = [
   'custom', 'metrics', 'wails',
   'gofmt', 'go-vet', 'golangci', 'staticcheck', 'gosec', 'govulncheck',
-  'ruff', 'oxlint', 'tsc', 'biome', 'clippy', 'rustfmt', 'cargo-audit',
+  'ruff', 'oxlint', 'tsc', 'biome', 'knip', 'osv-scanner', 'gitleaks', 'depcruise', 'jscpd',
+  'clippy', 'rustfmt', 'cargo-audit',
+  'pmd', 'spotbugs', 'roslynator', 'cppcheck', 'clang-tidy', 'phpstan',
 ]
 const missingAnalyzers = ANALYZERS.filter((a) => !te(`analyzer.${a}.description`))
 failures += missingAnalyzers.length ? 1 : 0
@@ -156,6 +158,28 @@ console.log(
 if (onlyEn.length) console.log(`        only in en: ${onlyEn.slice(0, 10).join(', ')}`)
 if (onlyZh.length) console.log(`        only in zh: ${onlyZh.slice(0, 10).join(', ')}`)
 
+console.log('\n--- message syntax compilation (all keys) ---')
+// Compile every single key in both catalogues so an unescaped vue-i18n token
+// such as `@` (linked message syntax) or a stray `{` / `|` is caught here
+// instead of throwing SyntaxError at runtime.
+const syntaxErrors = []
+for (const locale of ['en', 'zh']) {
+  i18n.global.locale.value = locale
+  for (const key of enKeys) {
+    try {
+      t(key)
+    } catch (err) {
+      syntaxErrors.push(`${locale}:${key} -> ${err?.message ?? err}`)
+    }
+  }
+}
+failures += syntaxErrors.length ? 1 : 0
+console.log(
+  `${syntaxErrors.length === 0 ? 'ok  ' : 'FAIL'}  ${enKeys.size * 2} messages compiled cleanly`,
+)
+if (syntaxErrors.length) {
+  for (const e of syntaxErrors.slice(0, 10)) console.log(`        ${e}`)
+}
+
 console.log(`\n${failures === 0 ? 'ALL CHECKS PASSED' : `${failures} FAILURE(S)`}`)
 process.exit(failures === 0 ? 0 : 1)
-

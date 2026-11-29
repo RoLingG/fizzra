@@ -360,16 +360,23 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	//
 	// 它们会照常报出，但项目无法直接升级它们，计入评分会让分数随上游发版节奏波动，
 	// 而不是反映被度量代码的质量。需要更严格口径的项目可以打开
-	// cargo-audit.scoredTransitive
-	scoredIssues := records
-	if strict, err := e.Cfg.AnalyzerFlag("cargo-audit", "scoredTransitive", false); err == nil && !strict {
-		scoredIssues = make([]model.Issue, 0, len(records))
-		for _, issue := range records {
-			if issue.Origin == model.OriginTransitive {
+	// 对应分析器的 scoredTransitive（如 cargo-audit、osv-scanner）
+	scoredIssues := make([]model.Issue, 0, len(records))
+	strictCache := map[string]bool{}
+	for _, issue := range records {
+		if issue.Origin == model.OriginTransitive {
+			strict, cached := strictCache[issue.Analyzer]
+			if !cached {
+				if flag, err := e.Cfg.AnalyzerFlag(issue.Analyzer, "scoredTransitive", false); err == nil {
+					strict = flag
+				}
+				strictCache[issue.Analyzer] = strict
+			}
+			if !strict {
 				continue
 			}
-			scoredIssues = append(scoredIssues, issue)
 		}
+		scoredIssues = append(scoredIssues, issue)
 	}
 
 	scoreInput := quality.Input{

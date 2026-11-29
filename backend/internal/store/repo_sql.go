@@ -27,6 +27,7 @@ func (s *SQLData) Migrate() error {
 		&model.Issue{},
 		&model.Rule{},
 		&model.QualityGate{},
+		&model.Setting{},
 	); err != nil {
 		return err
 	}
@@ -63,6 +64,7 @@ func (s *SQLData) Analyses() AnalysisRepo        { return &analysisRepo{db: s.db
 func (s *SQLData) Issues() IssueRepo             { return &issueRepo{db: s.db} }
 func (s *SQLData) Rules() RuleRepo               { return &ruleRepo{db: s.db} }
 func (s *SQLData) QualityGates() QualityGateRepo { return &qualityGateRepo{db: s.db} }
+func (s *SQLData) Settings() SettingRepo         { return &settingRepo{db: s.db} }
 
 // WithTx 在一个事务里执行 fn，fn 收到的 Data 绑定同一个事务
 //

@@ -60,7 +60,8 @@ type gosecJSON struct {
 }
 
 func (a *GosecAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := actx.Runner.LookPath("gosec"); err != nil {
+	bin, err := ResolveTool(actx, "gosec")
+	if err != nil {
 		return nil, ErrToolUnavailable("gosec")
 	}
 	if !actx.Files.Exists("go.mod") {
@@ -69,7 +70,7 @@ func (a *GosecAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 
 	// -quiet 会抑制 "N files scanned" 这行输出，否则 JSON 会被破坏
 	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath,
-		"gosec", "-fmt=json", "-quiet", "-nosec-tag", "nosec", "./...")
+		bin, "-fmt=json", "-quiet", "-nosec-tag", "nosec", "./...")
 	if err != nil {
 		if IsTimeout(err) {
 			return nil, err
@@ -285,7 +286,8 @@ type vulnEntry struct {
 }
 
 func (a *VulnerabilityAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := actx.Runner.LookPath("govulncheck"); err != nil {
+	bin, err := ResolveTool(actx, "govulncheck")
+	if err != nil {
 		return nil, ErrToolUnavailable("govulncheck")
 	}
 	if !actx.Files.Exists("go.mod") {
@@ -303,7 +305,7 @@ func (a *VulnerabilityAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, erro
 		return nil, ErrNothingToCheck("offline mode: govulncheck needs network access to the Go vulnerability database")
 	}
 
-	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, "govulncheck", "-json", "./...")
+	out, err := actx.Runner.Run(actx.Context, actx.ProjectPath, bin, "-json", "./...")
 	if err != nil && len(out) == 0 {
 		if IsTimeout(err) {
 			// 保留网络相关的提示，对 govulncheck 来说超时基本都是取数据库，

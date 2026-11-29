@@ -279,7 +279,13 @@ func bootstrap(cfg *config.Config, log *slog.Logger) (*App, error) {
 		}
 	}
 
+	// 恢复用户在系统页保存到 SQLite 的运行配置（自定义工具目录、离线模式、分析器选项）
+	service.LoadPersistedSettings(data, cfg, log)
+
 	registry := analyzer.DefaultRegistry()
+	// 启动探测前先应用配置中的自定义工具目录，确保 CLI 与服务端看到同一份就绪状态
+	analyzer.SetExtraToolDirs(cfg.Scan.ToolDirs)
+
 	runner := analyzer.NewExecRunner(log, cfg.Scan.PerToolTimeout)
 	availability := analyzer.NewAvailability(runner)
 

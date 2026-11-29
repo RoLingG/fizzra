@@ -203,6 +203,34 @@ const zh: Catalogue<typeof en> = {
           description:
             '启用 oxlint 的 Vue 插件（--vue-plugin），覆盖 .vue 模板相关规则。默认开启：它加的是 oxlint 自带的 31 条 Vue 规则（实测规则总数 111 → 142），不增加噪声。关闭它就等于放弃这 31 条检查；.vue 的 <script> 块两种情况下都会检查。',
         },
+        suspicious: {
+          description:
+            '启用 oxlint 的 suspicious 规则类（-W suspicious），捕获高概率有缺陷或易出错的可疑写法。',
+        },
+        perf: {
+          description:
+            '启用 oxlint 的 perf 规则类（-W perf），提示可避免的运行时开销与低效写法。',
+        },
+        promise: {
+          description:
+            '启用 oxlint 的 Promise 插件（--promise-plugin），检查异步与 Promise 链中的漏返回和错误处理问题。',
+        },
+        import: {
+          description:
+            '启用 oxlint 的 import 插件（--import-plugin），检查 ES 模块导入正确性与导出一致性。',
+        },
+        react: {
+          description:
+            '启用 oxlint 的 React 插件（--react-plugin），覆盖 JSX 与 React Hooks 正确性规则。',
+        },
+        a11y: {
+          description:
+            '启用 oxlint 的 JSX 无障碍插件（--jsx-a11y-plugin），检查 JSX/TSX 中的 ARIA 属性与语义化 HTML。',
+        },
+        node: {
+          description:
+            '启用 oxlint 的 Node.js 插件（--node-plugin），检查 Node 运行时 API 用法与最佳实践。',
+        },
       },
     },
     tsc: {
@@ -220,6 +248,78 @@ const zh: Catalogue<typeof en> = {
         css: {
           description:
             '同时检查 .css：属性名拼写错误、重复声明、空规则块、!important。注意 Biome 读不了 .scss 和 .less——不是配置问题，是它没有那些解析器。',
+        },
+      },
+    },
+    knip: {
+      name: 'knip',
+      summary: 'JS/TS 死文件、僵尸依赖与未声明依赖检查',
+      description:
+        '运行 knip：基于全项目模块依赖图找出未被引用的死文件、package.json 中未使用的依赖、未声明的幽灵依赖、无法解析的导入，并可按需检查未使用的导出与类型。',
+      option: {
+        unusedExports: {
+          description:
+            '报告项目中未在任何地方导入的函数、变量导出以及重复导出。默认关闭，避免在组件库或含动态入口的项目里产生噪音。',
+        },
+        unusedTypes: {
+          description:
+            '报告未被引用的 TypeScript 导出类型、接口、枚举成员与命名空间成员。默认关闭，聚焦死文件与依赖卫生。',
+        },
+      },
+    },
+    'osv-scanner': {
+      name: 'osv-scanner',
+      summary: 'JS/TS 依赖漏洞检查（基于 Google OSV 的 CVE / GHSA）',
+      description:
+        '运行 Google OSV-Scanner，扫描 package-lock.json、pnpm-lock.yaml、yarn.lock 与 bun.lock 中已锁定的 npm 依赖漏洞（CVE / GHSA）。',
+      option: {
+        offline: {
+          description:
+            '以 --offline 运行 osv-scanner，仅使用本地 OSV 漏洞库缓存而不发起网络请求。全局的 `offline` 设置对所有分析器效果相同。',
+        },
+        scoredTransitive: {
+          description:
+            '把传递依赖中的漏洞计入质量评分。默认关闭：项目没有直接声明这些包，相关漏洞始终会报出，此开关仅控制是否参与评分扣分。',
+        },
+      },
+    },
+    gitleaks: {
+      name: 'gitleaks',
+      summary: '硬编码凭据、API 密钥与私钥泄露检测',
+      description:
+        '在工作区运行 gitleaks：通过规则与信息熵检测硬编码的 API Key、Token、密码和私钥，支持所有语言仓库。',
+      option: {
+        redact: {
+          description:
+            '为 gitleaks 传递 --redact，在落库或导出报告前对命中的密钥做脱敏遮罩。默认开启以保障安全；仅在本地确需查看原始匹配值时关闭。',
+        },
+      },
+    },
+    depcruise: {
+      name: 'depcruise',
+      summary: 'JS/TS 循环依赖与模块依赖图架构检查',
+      description:
+        '以零配置模式运行 dependency-cruiser，检测 JS/TS 项目中的模块循环导入，并可按需报告孤儿模块。',
+      option: {
+        orphans: {
+          description:
+            '报告既没有被导入也不导入其他模块的孤儿文件。默认关闭，避免对独立入口脚本和配置文件产生噪音。',
+        },
+        typeOnlyCycles: {
+          description:
+            '将仅由 TypeScript `import type` 构成的循环导入也纳入报告。默认关闭，因为纯类型导入会在编译期擦除，不会引发运行时初始化异常。',
+        },
+      },
+    },
+    jscpd: {
+      name: 'jscpd',
+      summary: '词法级复制粘贴与重复代码块检测',
+      description:
+        '运行 jscpd：在词法 Token 层面检测 JavaScript、TypeScript、JSX/TSX、Vue 与样式文件中的重复代码块。',
+      option: {
+        includeTests: {
+          description:
+            '同时检查测试与用例文件（*.test.*、*.spec.*、__tests__/**）中的重复代码块。默认关闭，因为测试夹具与前置准备代码通常会自然重复。',
         },
       },
     },
@@ -675,6 +775,9 @@ const zh: Catalogue<typeof en> = {
     scanQueued: '已排队扫描，完成后结果会显示在这里。',
     preflightTitle: '扫描前确认',
     preflightLead: '{count} 个分析器无法运行，它们负责的检查会被跳过，本次评分可能偏高。',
+    preflightChannelsNote:
+      '所有外部工具均支持免配 PATH：下载单文件二进制或解压目录后，直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/` 即可识别。',
+    preflightChannelsLink: '查看完整多渠道安装说明',
     preflightScanAnyway: '仍然扫描',
     preflightCancel: '取消',
     notFound: '未找到该项目。',
@@ -798,65 +901,145 @@ const zh: Catalogue<typeof en> = {
     unavailable: '不可用',
     needs: '需要 {tools}',
     notProbed: '（未探测）',
-    detectsTools: 'Fizzra 在启动时从 PATH 探测这些工具。安装后无需任何配置 —— 重启 Fizzra 即可生效。',
+    detectsTools:
+      'Fizzra 启动时会统一从系统 PATH、自身同级 tools/ 目录、FIZZRA_TOOLS_DIR 以及语言包管理器用户目录探测这些工具 —— 放入或安装后重启 Fizzra 即可生效。',
     globalOnlyNote:
-      '这里是全局探测的结果。项目自带的工具（node_modules/.bin 下的 biome、tsc 等）不在这里显示 —— 打开具体项目，「立即扫描」时会按那个项目实际需要的工具给出一份清单。',
+      '这里是全局探测结果。直接放在某个被扫描项目里的工具（`<project>/tools/`、`<project>/bin/`、`<project>/` 根目录，或 `<project>/node_modules/.bin/`）不会出现在此列表，打开该项目并点击扫描时会自动识别并启用。',
+    channelsHeading: '外部工具安装与多渠道发现说明',
+    channelsIntro:
+      '所有外部检查器共用同一套多渠道查找顺序：既可以用包管理器安装，也可以直接从 GitHub Releases 下载单文件二进制或压缩包放进 tools/ 目录，全程无需修改系统 PATH。',
+    channelsColChannel: '查找渠道（按优先级）',
+    channelsColScope: '生效范围',
+    channelsColLocations: '支持的路径与目录形态',
+    channelScopeGlobal: '全局生效',
+    channelScopeProject: '单项目生效',
+    channelPathTitle: '1. 系统 PATH 与包管理器目录',
+    channelPathLocations:
+      '系统 `PATH`，并自动兜底探测 `GOBIN` / `GOPATH/bin` / `~/go/bin`、`~/.cargo/bin`、`~/.dotnet/tools`、`%APPDATA%\\npm`、`~/.local/bin`（执行 `go install` 等命令即使忘了加 PATH 也能自动找到）。',
+    channelToolsDirTitle: '2. 自定义与 Fizzra 工具目录（免配 PATH）',
+    channelToolsDirLocations:
+      '下方「自定义工具目录」/ `fizzra.yaml` 的 `scan.toolDirs`、`FIZZRA_TOOLS_DIR` 环境变量，以及 `fizzra` 所在目录和启动工作目录 2 层内名为 `tools/`、`_tools/`、`.tools/` 的文件夹（如 `demo/_tools/`）与 `bin/`。工具目录内支持单文件二进制（`gitleaks.exe`、`osv-scanner.exe`、`phpstan.phar`）及最多 3 层解压子目录（如 `pmd-bin-*/bin/`、`spotbugs-*/bin/`）。',
+    channelEnvHomeTitle: '3. 单工具环境变量',
+    channelEnvHomeLocations:
+      '所有工具均统一支持 `FIZZRA_<TOOL>_HOME`（如 `FIZZRA_PMD_HOME`、`FIZZRA_SPOTBUGS_HOME`、`FIZZRA_OSV_SCANNER_HOME`、`FIZZRA_GITLEAKS_HOME`、`FIZZRA_CPPCHECK_HOME`、`FIZZRA_PHPSTAN_HOME`）。',
+    channelProjectTitle: '4. 被扫描项目本地目录',
+    channelProjectLocations:
+      '被扫描仓库 2 层内名为 `tools/`、`_tools/`、`.tools/` 的目录（如 `<project>/tools/`、`<project>/demo/_tools/`，内部支持最多 3 层解压子目录）、`<project>/bin/`、`<project>/` 根目录，以及 npm 工具的 `<project>/node_modules/.bin/`。',
+    channelsFootnote:
+      '最省心的免 PATH 用法：在 `fizzra` 同级或启动目录建一个 `tools/`（或 `_tools/`）文件夹，或直接把现有工具目录添加到下方「自定义工具目录」，放入 `.exe`、`.phar` 或解压后的 `pmd-bin-*` / `spotbugs-*` 目录后点「重新探测」即可立即生效。',
+    toolDirsHeading: '自定义工具目录',
+    toolDirsIntro:
+      '添加存放外部工具的本机目录（支持绝对路径、相对路径或 `~`），保存后会持久化到数据库并立即重新探测，重启 Fizzra 也不会丢失。',
+    toolDirsPlaceholder: '输入或粘贴工具目录路径，如 D:\\tools、./demo/_tools，或点右侧「浏览目录」',
+    toolDirsAdd: '添加目录',
+    toolDirsBrowse: '浏览目录',
+    toolDirsReprobe: '重新探测',
+    toolDirsWorkDir: '当前启动目录（相对路径基准）：',
+    toolDirsExamples:
+      '支持写法：绝对路径 `D:\\tools` · 相对路径 `./demo/_tools` · 用户目录 `~/tools`（也支持直接粘贴 Windows 复制的带引号路径，或单个 `.exe` 路径自动取其所在目录）。',
+    toolDirsErrNotFound: '找不到目录「{path}」—— 请检查路径是否存在，或点「浏览目录」直接选择。',
+    toolDirsErrFallback: '无法添加该目录：{reason}',
+    toolDirsEmpty: '尚未添加自定义目录（系统仍会自动探测 PATH、tools/、_tools/ 等默认渠道）。',
+    toolDirsSaved: '自定义工具目录已更新并完成重新探测。',
+    toolDirsReprobed: '已完成外部工具重新探测。',
+    toolDirsRemove: '移除',
+    dirBrowserTitle: '选择工具目录',
+    dirBrowserCurrent: '当前目录',
+    dirBrowserUp: '上级目录',
+    dirBrowserEmpty: '该目录下没有子文件夹，可直接点击下方「选择当前目录」。',
+    dirBrowserSelect: '选择当前目录',
+    dirBrowserCancel: '取消',
+    dirBrowserToolTag: '工具目录',
     usedBy: '供 {analyzers} 使用',
     toolHints: {
+      'golangci-lint':
+        '支持多渠道：执行 `go install`（即使 `~/go/bin` 未加入 PATH 也会自动探测），或从 GitHub Releases 下载预编译二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，全局放置后重启 Fizzra 即可。',
+      staticcheck:
+        '支持多渠道：执行 `go install`（自动探测 `GOPATH/bin` / `~/go/bin`），或把下载好的 `staticcheck` 二进制直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
+      gosec:
+        '支持多渠道：执行 `go install`（自动探测 `GOPATH/bin` / `~/go/bin`），或把下载好的 `gosec` 二进制直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
+      govulncheck:
+        '支持多渠道：执行 `go install`（自动探测 `GOPATH/bin` / `~/go/bin`），或把二进制放入 `<fizzra>/tools/` / `FIZZRA_TOOLS_DIR`。',
+      'cargo-audit':
+        '支持多渠道：执行 `cargo install cargo-audit --locked`（自动探测 `~/.cargo/bin`），或把下载的 `cargo-audit` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
+      ruff:
+        '支持多渠道：执行 `pip install ruff`（也会自动回退 `python -m ruff`），或从 GitHub Releases 下载单文件 `ruff` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
       oxlint:
-        '经 npm 全局安装，需要机器上已有 Node.js：\n' +
-        '1. 执行上面那条命令（或 `brew install oxlint`）；\n' +
-        '2. 确认 npm 的全局安装目录在系统环境变量 PATH 上（`npm config get prefix` 可查；Windows 上通常是 `%APPDATA%\\npm`）；\n' +
-        '3. 重启 Fizzra 使其重新探测。\n' +
-        'oxlint 不是 Go 模块，所以 `go install` 用不了。它开箱即可检查，不需要项目里有任何配置文件。',
+        '支持多渠道：经 npm 全局安装（`npm install -g oxlint`）、项目内安装（`npm i -D oxlint`），或下载独立 `oxlint` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`：\n' +
+        '1. 系统 `PATH` 与 Windows 默认 `%APPDATA%\\npm` 都会自动探测；\n' +
+        '2. 全局安装后重启 Fizzra 生效；项目本地安装扫描时自动生效。\n' +
+        '零配置开箱即用，不需要项目里有任何配置文件。',
       biome:
-        '经 npm 全局安装，需要机器上已有 Node.js：\n' +
-        '1. 执行上面那条命令；\n' +
-        '2. 确认 npm 的全局安装目录在系统环境变量 PATH 上（`npm config get prefix` 可查；Windows 上通常是 `%APPDATA%\\npm`）；\n' +
-        '3. 重启 Fizzra 使其重新探测。\n' +
-        '注意包名带作用域 `@biomejs/`：npm 上不带作用域的 `biome` 是一个早已废弃、毫不相干的 0.3.x 版本。',
+        "支持多渠道：经 npm 全局安装（`npm install -g {'@'}biomejs/biome`）、项目内安装（`npm i -D {'@'}biomejs/biome`），或从 GitHub Releases 下载独立 `biome` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`：\n" +
+        "1. 注意包名带作用域 `{'@'}biomejs/biome`（npm 上无作用域的 `biome` 是废弃的 0.3.x 版本）；\n" +
+        '2. 全局放入 `PATH`、`%APPDATA%\\npm` 或 `tools/` 后重启 Fizzra 生效。',
       tsc:
         '这个分析器用的是「被扫描项目自己的」TypeScript 编译器，不是全局装的那份：\n' +
         '1. 在要被扫描的项目里执行上面那条命令；\n' +
         '2. 项目里有 `.vue` 文件的话，再装一个 `vue-tsc`（`npm install --save-dev vue-tsc`）；\n' +
         '3. 项目里需要有 `tsconfig.json`（或 `jsconfig.json`），类型检查按它的严格度设置进行。\n' +
         '之所以不全局安装：换一份编译器，检查结果就不再是这个项目构建时看到的那些。',
+      knip:
+        '支持全局与项目内两种安装方式：\n' +
+        '1. 全局执行 `npm install -g knip`（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后重启 Fizzra）；\n' +
+        '2. 或在项目内执行 `npm install --save-dev knip`（自动从 `node_modules/.bin` 运行）。\n' +
+        '标准 JS/TS/Vite/Vue/React 项目无需额外配置 knip.json 即可开箱运行。',
+      'osv-scanner':
+        '单文件可执行程序，无需 Go 环境、无需改系统 PATH：\n' +
+        '1. 渠道 A（直接下载，推荐）：从上方 GitHub Releases 下载对应平台的二进制，重命名为 `osv-scanner.exe`（或 `osv-scanner`），直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（或 `<project>/` 根目录）；\n' +
+        "2. 渠道 B（命令行安装）：执行 `go install github.com/google/osv-scanner/v2/cmd/osv-scanner{'@'}latest` 或 `brew install osv-scanner`（即使 `~/go/bin` 未配进 PATH 也会自动探测）；\n" +
+        '3. 全局放置后重启 Fizzra 即可生效。\n' +
+        '一次即可覆盖 package-lock.json、pnpm-lock.yaml、yarn.lock 与 bun.lock。',
+      gitleaks:
+        '单文件可执行程序，无需 Go 环境、无需改系统 PATH：\n' +
+        '1. 渠道 A（直接下载，推荐）：从上方 GitHub Releases 下载压缩包，将 `gitleaks.exe`（或整个解压目录）直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（或 `<project>/` 根目录）；\n' +
+        "2. 渠道 B（命令行安装）：执行 `go install github.com/zricethezav/gitleaks/v8{'@'}latest` 或 `brew install gitleaks`（即使 `~/go/bin` 未配进 PATH 也会自动探测）；\n" +
+        '3. 全局放置后重启 Fizzra 即可生效。\n' +
+        '默认开启 --redact 脱敏模式扫描工作区，不会把真实明文密钥写入数据库。',
+      depcruise:
+        '支持全局与项目内两种安装方式：\n' +
+        '1. 全局执行 `npm install -g dependency-cruiser`（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后重启 Fizzra）；\n' +
+        '2. 或在项目内执行 `npm install --save-dev dependency-cruiser`（自动从 `node_modules/.bin` 运行）。\n' +
+        'Fizzra 以 --no-config 运行它，即使仓库没有 .dependency-cruiser.js 也能检测循环导入。',
+      jscpd:
+        '支持全局与项目内两种安装方式：\n' +
+        '1. 全局执行 `npm install -g jscpd`（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后重启 Fizzra）；\n' +
+        '2. 或在项目内执行 `npm install --save-dev jscpd`（自动从 `node_modules/.bin` 运行）。\n' +
+        'JSON 报告会输出到隔离的临时目录并在读取后自动清理，不会污染被扫描仓库。',
       pmd:
-        '解压式发行版，没有包管理器会代劳：\n' +
-        '1. 从上面的地址下载 `pmd-dist-*.zip`；\n' +
-        '2. 解压到任意目录；\n' +
-        '3. 把解压出来的 `pmd-bin-*/bin` 加入系统环境变量 PATH，或把 `FIZZRA_PMD_HOME` 指向 `pmd-bin-*` 目录。\n' +
+        '解压式发行版，无需改系统 PATH：\n' +
+        '1. 从上方 GitHub Releases 下载 `pmd-dist-*.zip`；\n' +
+        '2. 把解压后的 `pmd-bin-*` 文件夹直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（也可继续用 `FIZZRA_PMD_HOME` 或加入系统 `PATH`）；\n' +
+        '3. 全局放置后重启 Fizzra 即可自动识别。\n' +
         '需要 PATH 上有 JDK 17 或更高版本。',
       spotbugs:
-        '解压式发行版，没有包管理器会代劳：\n' +
-        '1. 从上面的地址下载 `spotbugs-*.zip`；\n' +
-        '2. 解压到任意目录；\n' +
-        '3. 把解压出来的 `spotbugs-*/bin` 加入系统环境变量 PATH，或把 `FIZZRA_SPOTBUGS_HOME` 指向 `spotbugs-*` 目录。\n' +
+        '解压式发行版，无需改系统 PATH：\n' +
+        '1. 从上方 GitHub Releases 下载 `spotbugs-*.zip`；\n' +
+        '2. 把解压后的 `spotbugs-*` 文件夹直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（也可继续用 `FIZZRA_SPOTBUGS_HOME` 或加入系统 `PATH`）；\n' +
+        '3. 全局放置后重启 Fizzra 即可自动识别。\n' +
         '需要 PATH 上有 JDK 17 或更高版本。它分析的是编译产物，所以先构建项目再扫描。',
       cppcheck:
-        '从上面地址的 Releases 页下载最新的 `.msi` 安装包，双击安装即可：\n' +
-        '安装程序会自动把 cppcheck 加入系统环境变量 PATH；装好后重启 Fizzra 使其重新探测。\n' +
+        '可下载 `.msi` 安装（自动写入 `PATH`），也可将绿色版目录/可执行文件放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR`、`FIZZRA_CPPCHECK_HOME` 或 `<project>/tools/`：\n' +
+        '全局放置后重启 Fizzra 使其重新探测。\n' +
         '不需要编译数据库，也不需要先构建项目。',
       'clang-tidy':
-        '经 pip 安装，需要机器上已有 Python：\n' +
-        '1. 执行上面那条命令；\n' +
-        '2. 确认 Python 的 Scripts 目录在系统环境变量 PATH 上；\n' +
-        '3. 重启 Fizzra 使其重新探测。\n' +
+        '经 `pip install clang-tidy`（或 LLVM 发行包）安装，也可将 `clang-tidy` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`：\n' +
+        '安装或放入后重启 Fizzra 使其重新探测。\n' +
         '分析 C++ 还需要机器上有 C/C++ 标准库（装过 VS 或 MinGW 即可），C 项目不受此限。',
       roslynator:
         '通过 .NET 全局工具安装，需要先装 .NET SDK 8 或更高版本：\n' +
-        '1. 执行上面那条命令；\n' +
-        '2. 确认 `%USERPROFILE%\\.dotnet\\tools` 已加入系统环境变量 PATH（`dotnet tool install --global` 通常会自己加好）；\n' +
+        '1. 执行上面那条命令（`~/.dotnet/tools` 即使未配进 PATH 也会自动探测）；\n' +
+        '2. 也可把二进制放进 `<fizzra>/tools/` 或 `FIZZRA_TOOLS_DIR`；\n' +
         '3. 重启 Fizzra 使其重新探测。\n' +
         '不需要往项目里加任何 NuGet 包，也不会改动 `.csproj`。',
       phpstan:
-        '从上面地址的 Releases 页下载 `phpstan.phar`，需要机器上已有 PHP 7.4 或更高版本：\n' +
-        '1. 把 `phpstan.phar` 放进任意目录，并把该目录加入系统环境变量 PATH，使其能全局调用；\n' +
-        '2. 确认 PHP 解释器同样在系统环境变量 PATH 上（`php -v` 输出的版本需不低于 7.4）；\n' +
-        '3. 重启 Fizzra 使其重新探测。\n' +
+        '从上方 GitHub Releases 下载 `phpstan.phar`（需本机有 PHP 7.4+），phar 无需配置 PATH：\n' +
+        '1. 直接把 `phpstan.phar` 放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR`、`FIZZRA_PHPSTAN_HOME` 或 `<project>/tools/`（或 `<project>/`）；\n' +
+        '2. 确认 `php -v` 版本不低于 7.4；\n' +
+        '3. 全局放置后重启 Fizzra 即可生效。\n' +
         '也可以用 composer 全局安装：`composer global require phpstan/phpstan`。',
     },
-    allAvailable: 'PATH 上的外部工具均已就绪',
+    allAvailable: '全局外部工具均已就绪',
     allAvailableSub: '这不代表每个项目都能跑全部检查：装在各项目里的工具由项目自己提供。',
     ciBody: 'CI 命令运行相同的分析器并应用相同的质量门禁，因此本地绿和流水线绿含义一致。',
     ciLang_go: 'Go',

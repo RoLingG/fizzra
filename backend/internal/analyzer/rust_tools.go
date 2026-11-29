@@ -96,7 +96,8 @@ type clippySpan struct {
 }
 
 func (a *ClippyAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := actx.Runner.LookPath("cargo"); err != nil {
+	bin, err := ResolveTool(actx, "cargo")
+	if err != nil {
 		return nil, ErrToolUnavailable("cargo (clippy)")
 	}
 
@@ -116,7 +117,7 @@ func (a *ClippyAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	// -- 之后的 -W clippy::all 会启用标准 lint 组，否则 cargo 只跑 clippy 的
 	// 默认集合，报出来的比工具本身能做的少
 	out, err := actx.Runner.Run(actx.Context, crateDir,
-		"cargo", "clippy", "--message-format=json", "--", "-W", "clippy::all")
+		bin, "clippy", "--message-format=json", "--", "-W", "clippy::all")
 	if err != nil {
 		if IsTimeout(err) {
 			return nil, err
@@ -424,7 +425,8 @@ func (a *RustfmtAnalyzer) InstallHint() string {
 }
 
 func (a *RustfmtAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := actx.Runner.LookPath("cargo"); err != nil {
+	bin, err := ResolveTool(actx, "cargo")
+	if err != nil {
 		return nil, ErrToolUnavailable("cargo (rustfmt)")
 	}
 
@@ -437,7 +439,7 @@ func (a *RustfmtAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	//
 	// 无论文件是否需要格式化，退出码都是 0，所以输出是唯一信号，总是要解析。
 	// 这样退出码非零就意味着真正的失败，与 Go 侧分析器的约定一致
-	out, err := actx.Runner.Run(actx.Context, crateDir, "cargo", "fmt", "--check")
+	out, err := actx.Runner.Run(actx.Context, crateDir, bin, "fmt", "--check")
 	if err != nil {
 		if IsTimeout(err) {
 			return nil, err
@@ -645,7 +647,8 @@ type auditEntry struct {
 }
 
 func (a *CargoAuditAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	if _, err := actx.Runner.LookPath("cargo-audit"); err != nil {
+	bin, err := ResolveTool(actx, "cargo-audit")
+	if err != nil {
 		return nil, ErrToolUnavailable("cargo-audit")
 	}
 
@@ -668,7 +671,7 @@ func (a *CargoAuditAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 		args = append(args, "--no-fetch")
 	}
 
-	out, err := actx.Runner.Run(actx.Context, crateDir, "cargo-audit", args...)
+	out, err := actx.Runner.Run(actx.Context, crateDir, bin, args...)
 	if err != nil {
 		if IsTimeout(err) {
 			return nil, err

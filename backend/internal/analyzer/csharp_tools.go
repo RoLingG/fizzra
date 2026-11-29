@@ -213,17 +213,8 @@ type roslynatorInvocation struct {
 
 // roslynatorCommand 定位 Roslynator：先 PATH，再看 dotnet 全局工具目录
 func roslynatorCommand(actx *Context) (roslynatorInvocation, error) {
-	if path, err := LookCandidates(actx.Runner, "roslynator", "roslynator.exe"); err == nil {
+	if path, err := ResolveTool(actx, "roslynator", "roslynator.exe"); err == nil {
 		return roslynatorInvocation{name: path}, nil
-	}
-	// dotnet tool 的默认安装位置，常常不在 PATH 上
-	if home, err := os.UserHomeDir(); err == nil {
-		for _, name := range []string{"roslynator.exe", "roslynator"} {
-			candidate := filepath.Join(home, ".dotnet", "tools", name)
-			if fileExists(candidate) {
-				return roslynatorInvocation{name: candidate}, nil
-			}
-		}
 	}
 	return roslynatorInvocation{}, ErrToolUnavailable("roslynator")
 }
