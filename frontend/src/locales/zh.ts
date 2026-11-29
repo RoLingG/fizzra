@@ -157,6 +157,22 @@ const zh: Catalogue<typeof en> = {
         },
       },
     },
+    deadcode: {
+      name: 'deadcode',
+      summary: 'Go 跨包不可达死代码分析（官方 RTA 调用图）',
+      description:
+        '运行 golang.org/x/tools/cmd/deadcode：从 main 包入口构建全程序调用图，找出整个模块内从未被触达的死函数。',
+      option: {
+        includeTests: {
+          description:
+            '向 deadcode 传入 -test，将测试函数也视作入口。默认关闭：仅被单测调用但生产 main 入口从未触达的函数也会被识别为死代码。',
+        },
+        includeGenerated: {
+          description:
+            '向 deadcode 传入 -generated，同时报告生成文件里的不可达函数。默认关闭，因为 protobuf/mock 等生成代码常包含未使用的辅助函数。',
+        },
+      },
+    },
     ruff: {
       name: 'ruff',
       summary: 'Python 代码检查与安全规则',
@@ -190,6 +206,24 @@ const zh: Catalogue<typeof en> = {
         },
         todo: {
           description: 'TODO 注释的格式规范（flake8-todos）。',
+        },
+      },
+    },
+    ty: {
+      name: 'ty',
+      summary: 'Python 静态类型检查（Astral ty）',
+      description:
+        '运行 Astral ty：极速 Python 静态类型检查，覆盖未解析导入、参数类型不符、属性错误与不可达分支。',
+    },
+    bandit: {
+      name: 'bandit',
+      summary: 'Python 专项安全 SAST（带 CWE 编号与置信度）',
+      description:
+        '运行 PyCQA Bandit 检查 Python 安全漏洞：代码注入、不安全反序列化、弱加密、高危子进程/网络调用及完整 CWE 分类。',
+      option: {
+        includeTests: {
+          description:
+            '同时扫描 Python 测试目录与 test_*.py 文件。默认关闭，避免测试代码里的 assert 与占位凭据产生噪音。',
         },
       },
     },
@@ -269,9 +303,9 @@ const zh: Catalogue<typeof en> = {
     },
     'osv-scanner': {
       name: 'osv-scanner',
-      summary: 'JS/TS 依赖漏洞检查（基于 Google OSV 的 CVE / GHSA）',
+      summary: '多语言依赖漏洞检查（JS/TS、Python、Java、PHP、C#）',
       description:
-        '运行 Google OSV-Scanner，扫描 package-lock.json、pnpm-lock.yaml、yarn.lock 与 bun.lock 中已锁定的 npm 依赖漏洞（CVE / GHSA）。',
+        '运行 Google OSV-Scanner，统一扫描 JS/TS、Python、Java、PHP 与 C# 锁文件及依赖清单中的已知漏洞（CVE / GHSA）。',
       option: {
         offline: {
           description:
@@ -292,6 +326,36 @@ const zh: Catalogue<typeof en> = {
         redact: {
           description:
             '为 gitleaks 传递 --redact，在落库或导出报告前对命中的密钥做脱敏遮罩。默认开启以保障安全；仅在本地确需查看原始匹配值时关闭。',
+        },
+      },
+    },
+    shellcheck: {
+      name: 'ShellCheck',
+      summary: 'Shell 脚本静态分析（.sh / .bash / .ksh）',
+      description:
+        '对仓库中的 .sh、.bash 与 .ksh 脚本运行 ShellCheck，捕获未引号变量、命令注入隐患、语法陷阱与可移植性问题。',
+    },
+    hadolint: {
+      name: 'Hadolint',
+      summary: 'Dockerfile 安全、最佳实践与 RUN 脚本检查',
+      description:
+        '对 Dockerfile 运行 Hadolint，检查镜像安全风险、未锁版本标签、缓存失效层级以及 RUN 指令中的 Shell 缺陷。',
+    },
+    actionlint: {
+      name: 'actionlint',
+      summary: 'GitHub Actions 工作流静态检查（.github/workflows/*.yml）',
+      description:
+        '对 .github/workflows/*.yml 运行 actionlint，捕获工作流语法错误、表达式拼写、runner 名称错误与脚本注入隐患。',
+    },
+    trivy: {
+      name: 'Trivy IaC',
+      summary: '离线 IaC 安全配置审计（Dockerfile、Compose、K8s、Terraform）',
+      description:
+        '以离线 IaC config 模式运行 Trivy，审计 Dockerfile、Docker Compose、Kubernetes 清单、Helm Chart 与 Terraform 的安全误配。',
+      option: {
+        includeDockerfile: {
+          description:
+            '同时包含 Trivy 的 Dockerfile 安全误配检查。默认开启；若已启用 Hadolint 并希望避免 Dockerfile 规则重叠，可关闭此项让 Trivy 专注 Compose/K8s/Terraform。',
         },
       },
     },
@@ -915,7 +979,7 @@ const zh: Catalogue<typeof en> = {
     channelScopeProject: '单项目生效',
     channelPathTitle: '1. 系统 PATH 与包管理器目录',
     channelPathLocations:
-      '系统 `PATH`，并自动兜底探测 `GOBIN` / `GOPATH/bin` / `~/go/bin`、`~/.cargo/bin`、`~/.dotnet/tools`、`%APPDATA%\\npm`、`~/.local/bin`（执行 `go install` 等命令即使忘了加 PATH 也能自动找到）。',
+      '系统 `PATH`，并自动兜底探测 `GOBIN` / `GOPATH/bin` / `~/go/bin`、`~/.cargo/bin`、`~/.dotnet/tools`、`%APPDATA%\\npm`、Windows Python `Scripts/` 与 `~/.local/bin`（执行 `go install` / `pip install` 等命令即使忘了加 PATH 也能自动找到）。',
     channelToolsDirTitle: '2. 自定义与 Fizzra 工具目录（免配 PATH）',
     channelToolsDirLocations:
       '下方「自定义工具目录」/ `fizzra.yaml` 的 `scan.toolDirs`、`FIZZRA_TOOLS_DIR` 环境变量，以及 `fizzra` 所在目录和启动工作目录 2 层内名为 `tools/`、`_tools/`、`.tools/` 的文件夹（如 `demo/_tools/`）与 `bin/`。工具目录内支持单文件二进制（`gitleaks.exe`、`osv-scanner.exe`、`phpstan.phar`）及最多 3 层解压子目录（如 `pmd-bin-*/bin/`、`spotbugs-*/bin/`）。',
@@ -960,10 +1024,20 @@ const zh: Catalogue<typeof en> = {
         '支持多渠道：执行 `go install`（自动探测 `GOPATH/bin` / `~/go/bin`），或把下载好的 `gosec` 二进制直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
       govulncheck:
         '支持多渠道：执行 `go install`（自动探测 `GOPATH/bin` / `~/go/bin`），或把二进制放入 `<fizzra>/tools/` / `FIZZRA_TOOLS_DIR`。',
+      deadcode:
+        "支持多渠道：执行 `go install golang.org/x/tools/cmd/deadcode{'@'}latest`（即使 `~/go/bin` 未配进 PATH 也会自动探测），或把 `deadcode.exe` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。",
       'cargo-audit':
         '支持多渠道：执行 `cargo install cargo-audit --locked`（自动探测 `~/.cargo/bin`），或把下载的 `cargo-audit` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
       ruff:
         '支持多渠道：执行 `pip install ruff`（也会自动回退 `python -m ruff`），或从 GitHub Releases 下载单文件 `ruff` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
+      ty:
+        'Astral 出品的 Rust 单文件 Python 类型检查器，无需配置 PATH：\n' +
+        '1. 渠道 A（直接下载，推荐）：从 GitHub Releases 下载 `ty`，将 `ty.exe` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`；\n' +
+        '2. 渠道 B（Python 安装）：执行 `pip install ty` 或 `uv tool install ty`（自动探测 `~/.local/bin` 与 Windows Python `Scripts/`）。\n' +
+        '放入后点击上方「重新探测」即可立即生效。',
+      bandit:
+        '支持多渠道：执行 `pip install bandit` 或 `uv tool install bandit`（自动探测 `~/.local/bin` 与 Windows Python `Scripts/`，无需手动改 PATH），或将 `bandit.exe` 放入 `<fizzra>/tools/`。\n' +
+        '与 `ruff` 重叠的 Python 安全规则会按文件与行号自动去重，不重复扣分。',
       oxlint:
         '支持多渠道：经 npm 全局安装（`npm install -g oxlint`）、项目内安装（`npm i -D oxlint`），或下载独立 `oxlint` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`：\n' +
         '1. 系统 `PATH` 与 Windows 默认 `%APPDATA%\\npm` 都会自动探测；\n' +
@@ -989,13 +1063,33 @@ const zh: Catalogue<typeof en> = {
         '1. 渠道 A（直接下载，推荐）：从上方 GitHub Releases 下载对应平台的二进制，重命名为 `osv-scanner.exe`（或 `osv-scanner`），直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（或 `<project>/` 根目录）；\n' +
         "2. 渠道 B（命令行安装）：执行 `go install github.com/google/osv-scanner/v2/cmd/osv-scanner{'@'}latest` 或 `brew install osv-scanner`（即使 `~/go/bin` 未配进 PATH 也会自动探测）；\n" +
         '3. 全局放置后重启 Fizzra 即可生效。\n' +
-        '一次即可覆盖 package-lock.json、pnpm-lock.yaml、yarn.lock 与 bun.lock。',
+        '一次通吃 JS/TS（package-lock/pnpm/yarn/bun）、Python（requirements/poetry/uv/pdm）、Java（pom.xml/gradle）、PHP（composer.lock）与 C#（packages.lock.json）；Go 与 Rust 自动跳过，避免与 govulncheck / cargo-audit 重复。',
       gitleaks:
         '单文件可执行程序，无需 Go 环境、无需改系统 PATH：\n' +
         '1. 渠道 A（直接下载，推荐）：从上方 GitHub Releases 下载压缩包，将 `gitleaks.exe`（或整个解压目录）直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（或 `<project>/` 根目录）；\n' +
         "2. 渠道 B（命令行安装）：执行 `go install github.com/zricethezav/gitleaks/v8{'@'}latest` 或 `brew install gitleaks`（即使 `~/go/bin` 未配进 PATH 也会自动探测）；\n" +
         '3. 全局放置后重启 Fizzra 即可生效。\n' +
         '默认开启 --redact 脱敏模式扫描工作区，不会把真实明文密钥写入数据库。',
+      shellcheck:
+        '单文件可执行程序，无需改系统 PATH：\n' +
+        '1. 从 GitHub Releases 下载 `shellcheck.exe`（或解压目录）放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，或执行 `winget install koalaman.shellcheck` / `scoop install shellcheck`；\n' +
+        '2. 点击上方「重新探测」即可立即生效。\n' +
+        '仓库不含 `.sh` / `.bash` / `.ksh` 脚本时会自动跳过。',
+      hadolint:
+        '单文件可执行程序，无需改系统 PATH：\n' +
+        '1. 从 GitHub Releases 下载 `hadolint-windows-x86_64.exe` 直接放入 `<fizzra>/tools/` 即可识别（无需重命名，也可改名为 `hadolint.exe`），或执行 `winget install hadolint.hadolint` / `scoop install hadolint`；\n' +
+        '2. 点击上方「重新探测」即可立即生效。\n' +
+        '仓库不含 Dockerfile 时会自动跳过。',
+      actionlint:
+        'Go 编译的单文件程序（< 10MB），无需改系统 PATH：\n' +
+        "1. 从 GitHub Releases 下载 `actionlint.exe` 放入 `<fizzra>/tools/`，或执行 `go install github.com/rhysd/actionlint/cmd/actionlint{'@'}latest`（自动探测 `~/go/bin`）；\n" +
+        '2. 点击上方「重新探测」即可立即生效。\n' +
+        '仓库不含 `.github/workflows/*.yml` 文件时会自动跳过。',
+      trivy:
+        '单文件可执行程序，IaC config 模式使用内嵌 Rego 规则 100% 离线运行（无需下载漏洞库）：\n' +
+        '1. 从 GitHub Releases 下载 `trivy.exe` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，或执行 `winget install AquaSecurity.Trivy` / `scoop install trivy`；\n' +
+        '2. 点击上方「重新探测」即可立即生效。\n' +
+        '覆盖 Dockerfile、Docker Compose、Kubernetes YAML、Helm Chart 与 Terraform；仓库无 IaC 清单时自动跳过。',
       depcruise:
         '支持全局与项目内两种安装方式：\n' +
         '1. 全局执行 `npm install -g dependency-cruiser`（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后重启 Fizzra）；\n' +

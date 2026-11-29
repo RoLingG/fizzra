@@ -26,13 +26,20 @@ func DefaultRegistry() *Registry {
 	r.Register(func() Analyzer { return NewStaticcheckAnalyzer() })
 	r.Register(func() Analyzer { return NewGosecAnalyzer() })
 	r.Register(func() Analyzer { return NewVulnerabilityAnalyzer() })
+	r.Register(func() Analyzer { return NewDeadcodeAnalyzer() })
 	r.Register(func() Analyzer { return NewRuffAnalyzer() })
+	r.Register(func() Analyzer { return NewTyAnalyzer() })
+	r.Register(func() Analyzer { return NewBanditAnalyzer() })
 	r.Register(func() Analyzer { return NewOxlintAnalyzer() })
 	r.Register(func() Analyzer { return NewTscAnalyzer() })
 	r.Register(func() Analyzer { return NewBiomeAnalyzer() })
 	r.Register(func() Analyzer { return NewKnipAnalyzer() })
 	r.Register(func() Analyzer { return NewOsvScannerAnalyzer() })
 	r.Register(func() Analyzer { return NewGitleaksAnalyzer() })
+	r.Register(func() Analyzer { return NewShellcheckAnalyzer() })
+	r.Register(func() Analyzer { return NewHadolintAnalyzer() })
+	r.Register(func() Analyzer { return NewActionlintAnalyzer() })
+	r.Register(func() Analyzer { return NewTrivyAnalyzer() })
 	r.Register(func() Analyzer { return NewDepcruiseAnalyzer() })
 	r.Register(func() Analyzer { return NewJscpdAnalyzer() })
 	r.Register(func() Analyzer { return NewClippyAnalyzer() })
@@ -449,6 +456,29 @@ var ruleFamilies = map[string]string{
 	"g402": "insecure-tls",
 	// 格式
 	"gofmt": "formatting",
+	// Python ruff (S*) 与 bandit (B*) 重叠的核心安全规则去重
+	"s102": "py-exec",
+	"b102": "py-exec",
+	"s301": "py-pickle",
+	"b301": "py-pickle",
+	"s302": "py-marshal",
+	"b302": "py-marshal",
+	"s307": "py-eval",
+	"b307": "py-eval",
+	"s501": "insecure-tls",
+	"b501": "insecure-tls",
+	"s506": "py-unsafe-yaml",
+	"b506": "py-unsafe-yaml",
+	"s602": "command-injection",
+	"b602": "command-injection",
+	"s605": "command-injection",
+	"b605": "command-injection",
+	"s608": "sql-injection",
+	"b608": "sql-injection",
+	"s701": "py-jinja-autoescape",
+	"b701": "py-jinja-autoescape",
+	"s702": "py-mako-templates",
+	"b702": "py-mako-templates",
 }
 
 func normalizeRuleFamily(rule string) string {

@@ -48,8 +48,8 @@ func (a *KnipAnalyzer) AvailableIn(projectPath string) bool {
 
 // Options 将容易产生噪音的细粒度检查做成面板开关
 //
-// 未使用文件、未使用依赖和未声明依赖信噪比极高，默认始终报告；
-// 未使用的导出与类型在组件库、公共工具包和非标准入口项目里误报偏多，默认关闭，按需开启。
+// 未使用文件、未使用依赖和未声明依赖信噪比极高，默认始终报告
+// 未使用的导出与类型在组件库、公共工具包和非标准入口项目里误报偏多，默认关闭，按需开启
 func (a *KnipAnalyzer) Options() []DescriptorOption {
 	return []DescriptorOption{
 		{
@@ -76,21 +76,21 @@ type knipReport struct {
 
 // knipFileReport 表示单个文件上的所有 Knip 发现
 type knipFileReport struct {
-	File                     string           `json:"file"`
-	Files                    []knipIssueItem  `json:"files"`
-	Subpaths                 []knipIssueItem  `json:"subpaths"`
-	Dependencies             []knipIssueItem  `json:"dependencies"`
-	DevDependencies          []knipIssueItem  `json:"devDependencies"`
-	OptionalPeerDependencies []knipIssueItem  `json:"optionalPeerDependencies"`
-	Unlisted                 []knipIssueItem  `json:"unlisted"`
-	Binaries                 []knipIssueItem  `json:"binaries"`
-	Unresolved               []knipIssueItem  `json:"unresolved"`
-	Exports                  []knipIssueItem  `json:"exports"`
-	Types                    []knipIssueItem  `json:"types"`
-	NSExports                []knipIssueItem  `json:"nsExports"`
-	NSTypes                  []knipIssueItem  `json:"nsTypes"`
-	EnumMembers              []knipIssueItem  `json:"enumMembers"`
-	NamespaceMembers         []knipIssueItem  `json:"namespaceMembers"`
+	File                     string            `json:"file"`
+	Files                    []knipIssueItem   `json:"files"`
+	Subpaths                 []knipIssueItem   `json:"subpaths"`
+	Dependencies             []knipIssueItem   `json:"dependencies"`
+	DevDependencies          []knipIssueItem   `json:"devDependencies"`
+	OptionalPeerDependencies []knipIssueItem   `json:"optionalPeerDependencies"`
+	Unlisted                 []knipIssueItem   `json:"unlisted"`
+	Binaries                 []knipIssueItem   `json:"binaries"`
+	Unresolved               []knipIssueItem   `json:"unresolved"`
+	Exports                  []knipIssueItem   `json:"exports"`
+	Types                    []knipIssueItem   `json:"types"`
+	NSExports                []knipIssueItem   `json:"nsExports"`
+	NSTypes                  []knipIssueItem   `json:"nsTypes"`
+	EnumMembers              []knipIssueItem   `json:"enumMembers"`
+	NamespaceMembers         []knipIssueItem   `json:"namespaceMembers"`
 	Duplicates               [][]knipIssueItem `json:"duplicates"`
 }
 

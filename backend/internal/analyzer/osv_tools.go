@@ -13,25 +13,36 @@ import (
 	"github.com/rolingg/fizzra/backend/internal/model"
 )
 
-// JavaScript 与 TypeScript 依赖漏洞分析，基于 Google OSV-Scanner（v2）
+// 多语言依赖漏洞分析，基于 Google OSV-Scanner（v2）
 //
-// 它是 govulncheck（Go）和 cargo-audit（Rust）在 JS/TS 生态的对应物：
-// 原生单二进制、同时支持 package-lock.json / pnpm-lock.yaml / yarn.lock / bun.lock，
-// 避免了 npm/pnpm/yarn audit 命令与 JSON 格式各异且无法离线运行的缺陷。
+// 它是 govulncheck（Go）和 cargo-audit（Rust）在其他主流生态的对应物：
+// 单文件二进制、原生通吃 JS/TS（npm/pnpm/yarn/bun）、Python（requirements/poetry/pipenv/pdm/uv）、
+// Java（Maven/Gradle）、PHP（Composer）与 C#（NuGet）锁文件及清单。
 //
-// 依赖来源归类：读取锁文件同级目录的 package.json，把依赖区分为直接依赖（OriginDirect）
-// 与传递依赖（OriginTransitive），与 cargo-audit 保持一致的评分和展示口径。
+// 职责划分：刻意跳过 Go 与 crates.io 结果，避免在混合语言仓库里与 govulncheck、cargo-audit 重复报告。
+// 依赖来源归类：对 npm 与 Packagist 读取同级 package.json / composer.json，把依赖区分为直接依赖
+// （OriginDirect）与传递依赖（OriginTransitive），与 cargo-audit 保持一致的评分和展示口径。
 
-// OsvScannerAnalyzer 运行 osv-scanner 扫描 JS/TS 锁文件中的已知漏洞
-type OsvScannerAnalyzer struct{ javascriptOnly }
+// OsvScannerAnalyzer 运行 osv-scanner 扫描多语言锁文件与依赖清单中的已知漏洞
+type OsvScannerAnalyzer struct{}
 
 // NewOsvScannerAnalyzer 构造该分析器
 func NewOsvScannerAnalyzer() Analyzer { return &OsvScannerAnalyzer{} }
 
 func (a *OsvScannerAnalyzer) Name() string { return "osv-scanner" }
 
+func (a *OsvScannerAnalyzer) Languages() []string {
+	return []string{
+		modelLanguageJavaScript,
+		modelLanguagePython,
+		modelLanguageJava,
+		modelLanguagePHP,
+		modelLanguageCSharp,
+	}
+}
+
 func (a *OsvScannerAnalyzer) Description() string {
-	return "Runs Google OSV-Scanner against package-lock.json, pnpm-lock.yaml, yarn.lock and bun.lock to find known dependency vulnerabilities (CVE / GHSA)."
+	return "Runs Google OSV-Scanner against JS/TS, Python, Java, PHP and C# lockfiles and manifests to find known dependency vulnerabilities (CVE / GHSA)."
 }
 
 func (a *OsvScannerAnalyzer) Category() string   { return "vulnerability" }
@@ -60,14 +71,53 @@ func (a *OsvScannerAnalyzer) Options() []DescriptorOption {
 	}
 }
 
-// jsLockfileNames 列出 OSV-Scanner 支持的 JS/TS 锁文件名
-var jsLockfileNames = []string{
+// osvLockfileNames 列出 OSV-Scanner 覆盖的 JS/TS、Python、Java、PHP、C# 锁文件与依赖清单名
+var osvLockfileNames = []string{
+	// JS / TS (npm / pnpm / yarn / bun)
 	"package-lock.json",
 	"pnpm-lock.yaml",
 	"yarn.lock",
 	"bun.lock",
 	"bun.lockb",
 	"npm-shrinkwrap.json",
+	// Python (PyPI)
+	"requirements.txt",
+	"poetry.lock",
+	"pipfile.lock",
+	"pdm.lock",
+	"uv.lock",
+	"pylock.toml",
+	// Java (Maven / Gradle)
+	"pom.xml",
+	"gradle.lockfile",
+	"buildscript-gradle.lockfile",
+	"verification-metadata.xml",
+	// PHP (Packagist)
+	"composer.lock",
+	// C# (NuGet)
+	"packages.lock.json",
+	"packages.config",
+}
+
+// isOSVLockfileName 判断文件名是否属于受支持的 OSV 依赖锁文件或清单
+func isOSVLockfileName(base string) bool {
+	lower := strings.ToLower(strings.TrimSpace(base))
+	if lower == "" {
+		return false
+	}
+	if slices.Contains(osvLockfileNames, lower) {
+		return true
+	}
+	// Python 常见的分环境依赖文件（requirements-dev.txt、requirements_prod.txt 等）
+	if (strings.HasPrefix(lower, "requirements") && strings.HasSuffix(lower, ".txt")) ||
+		strings.HasSuffix(lower, "-requirements.txt") {
+		return true
+	}
+	// .NET 构建产物依赖图（*.deps.json）
+	if strings.HasSuffix(lower, ".deps.json") {
+		return true
+	}
+	return false
 }
 
 // osvReport 对应 `osv-scanner scan source --format json` 的输出
@@ -94,11 +144,11 @@ type osvPackageEntry struct {
 }
 
 type osvVulnerability struct {
-	ID         string   `json:"id"`
-	Aliases    []string `json:"aliases"`
-	Summary    string   `json:"summary"`
-	Details    string   `json:"details"`
-	Affected   []struct {
+	ID       string   `json:"id"`
+	Aliases  []string `json:"aliases"`
+	Summary  string   `json:"summary"`
+	Details  string   `json:"details"`
+	Affected []struct {
 		Package struct {
 			Name      string `json:"name"`
 			Ecosystem string `json:"ecosystem"`
@@ -143,8 +193,8 @@ func (a *OsvScannerAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 		return nil, ErrToolUnavailable("osv-scanner")
 	}
 
-	if !hasJSLockfile(actx) {
-		return nil, ErrNothingToCheck("no JS/TS lockfile found (package-lock.json, pnpm-lock.yaml, yarn.lock or bun.lock)")
+	if !hasOSVLockfile(actx) {
+		return nil, ErrNothingToCheck("no supported dependency lockfile or manifest found (JS/TS, Python, Java, PHP or C#)")
 	}
 
 	offline := actx.Offline || actx.OptionBool(a.Name(), "offline", false)
@@ -181,14 +231,13 @@ func (a *OsvScannerAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 	return parseOSVReport(report, actx.ProjectPath, a.Name()), nil
 }
 
-// hasJSLockfile 检查项目文件集里是否存在任意 JS/TS 锁文件
-func hasJSLockfile(actx *Context) bool {
+// hasOSVLockfile 检查项目文件集里是否存在任意受支持生态的锁文件或依赖清单
+func hasOSVLockfile(actx *Context) bool {
 	if actx == nil || actx.Files == nil {
 		return false
 	}
 	for _, fi := range actx.Files.All() {
-		base := strings.ToLower(filepath.Base(fi.Rel))
-		if slices.Contains(jsLockfileNames, base) {
+		if isOSVLockfileName(filepath.Base(fi.Rel)) {
 			return true
 		}
 	}
@@ -199,24 +248,23 @@ func hasJSLockfile(actx *Context) bool {
 //
 // 优先按 groups[] 聚合，因为同一条漏洞常同时存在 GHSA-* 与 CVE-* 两条记录；
 // 若报告未附带 groups[]（兼容精简或旧版输出），则退回遍历 vulnerabilities[]。
+// Go（go.mod）与 Rust（Cargo.lock）由 govulncheck / cargo-audit 专责扫描，此处自动跳过。
 func parseOSVReport(report osvReport, projectPath, analyzerName string) []Issue {
 	var issues []Issue
-	directCache := map[string]map[string]bool{}
+	npmDirectCache := map[string]map[string]bool{}
+	composerDirectCache := map[string]map[string]bool{}
 
 	for _, res := range report.Results {
 		sourceRel := relToProject(res.Source.Path, projectPath)
 		if sourceRel == "" {
 			sourceRel = filepath.ToSlash(res.Source.Path)
 		}
-		// 只收集 JS/TS（npm）生态与 JS 锁文件，避免在混合仓库里重复报告 Go/Rust 锁文件
-		if !isJSSourceResult(sourceRel, res.Packages) {
+		if isSkippedOSVSource(sourceRel, res.Packages) {
 			continue
 		}
 
-		directDeps := loadDirectNPMDeps(projectPath, sourceRel, directCache)
-
 		for _, pkg := range res.Packages {
-			if pkg.Package.Ecosystem != "" && !strings.EqualFold(pkg.Package.Ecosystem, "npm") {
+			if isSkippedOSVEcosystem(pkg.Package.Ecosystem) {
 				continue
 			}
 
@@ -225,7 +273,7 @@ func parseOSVReport(report osvReport, projectPath, analyzerName string) []Issue 
 				vulnByID[v.ID] = v
 			}
 
-			origin := classifyNPMOrigin(pkg.Package.Name, directDeps)
+			origin := classifyOSVOrigin(projectPath, sourceRel, pkg.Package.Ecosystem, pkg.Package.Name, npmDirectCache, composerDirectCache)
 
 			if len(pkg.Groups) > 0 {
 				for _, g := range pkg.Groups {
@@ -244,13 +292,30 @@ func parseOSVReport(report osvReport, projectPath, analyzerName string) []Issue 
 	return issues
 }
 
-func isJSSourceResult(sourceRel string, pkgs []osvPackageEntry) bool {
+// isSkippedOSVEcosystem 跳过已有专属漏洞分析器的生态（Go -> govulncheck、Rust -> cargo-audit）
+func isSkippedOSVEcosystem(eco string) bool {
+	switch strings.ToLower(strings.TrimSpace(eco)) {
+	case "go", "crates.io":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSkippedOSVSource(sourceRel string, pkgs []osvPackageEntry) bool {
 	base := strings.ToLower(filepath.Base(sourceRel))
-	if slices.Contains(jsLockfileNames, base) || base == "package.json" {
+	if base == "go.mod" || base == "go.sum" || base == "cargo.lock" {
 		return true
 	}
-	for _, p := range pkgs {
-		if strings.EqualFold(p.Package.Ecosystem, "npm") {
+	if len(pkgs) > 0 {
+		allSkipped := true
+		for _, p := range pkgs {
+			if !isSkippedOSVEcosystem(p.Package.Ecosystem) {
+				allSkipped = false
+				break
+			}
+		}
+		if allSkipped {
 			return true
 		}
 	}
@@ -292,7 +357,7 @@ func buildOSVIssue(analyzerName, sourceRel string, pkg osvPackageEntry, v osvVul
 	}
 
 	fixed := osvFixedVersions(v, pkg.Package.Name)
-	advice := osvAdvice(pkg.Package.Name, ruleID, aliases, fixed, origin)
+	advice := osvAdvice(pkg.Package.Name, pkg.Package.Ecosystem, ruleID, aliases, fixed, origin)
 	docURL := osvDocURL(v, ruleID)
 
 	return Issue{
@@ -311,7 +376,7 @@ func osvFixedVersions(v osvVulnerability, pkgName string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, aff := range v.Affected {
-		if pkgName != "" && aff.Package.Name != "" && aff.Package.Name != pkgName {
+		if pkgName != "" && aff.Package.Name != "" && !strings.EqualFold(aff.Package.Name, pkgName) {
 			continue
 		}
 		for _, r := range aff.Ranges {
@@ -326,11 +391,15 @@ func osvFixedVersions(v osvVulnerability, pkgName string) []string {
 	return out
 }
 
-func osvAdvice(pkgName, ruleID string, aliases, fixed []string, origin string) string {
+func osvAdvice(pkgName, ecosystem, ruleID string, aliases, fixed []string, origin string) string {
 	var parts []string
 	if len(fixed) > 0 {
 		if origin == model.OriginTransitive {
-			parts = append(parts, fmt.Sprintf("Transitive dependency %s is fixed in %s; update the parent dependency or add a package.json override/resolution.", pkgName, strings.Join(fixed, ", ")))
+			if strings.EqualFold(ecosystem, "npm") || ecosystem == "" {
+				parts = append(parts, fmt.Sprintf("Transitive dependency %s is fixed in %s; update the parent dependency or add a package.json override/resolution.", pkgName, strings.Join(fixed, ", ")))
+			} else {
+				parts = append(parts, fmt.Sprintf("Transitive dependency %s is fixed in %s; update the parent dependency or pin a patched version in your lockfile.", pkgName, strings.Join(fixed, ", ")))
+			}
 		} else {
 			parts = append(parts, fmt.Sprintf("Upgrade %s to a fixed version (%s).", pkgName, strings.Join(fixed, ", ")))
 		}
@@ -413,6 +482,24 @@ func firstSentence(s string) string {
 	return s
 }
 
+func classifyOSVOrigin(projectPath, sourceRel, ecosystem, pkgName string, npmCache, composerCache map[string]map[string]bool) string {
+	if pkgName == "" {
+		return ""
+	}
+	base := strings.ToLower(filepath.Base(sourceRel))
+	eco := strings.ToLower(strings.TrimSpace(ecosystem))
+	switch {
+	case eco == "npm" || base == "package-lock.json" || base == "pnpm-lock.yaml" || base == "yarn.lock" || base == "bun.lock" || base == "bun.lockb" || base == "npm-shrinkwrap.json":
+		directDeps := loadDirectNPMDeps(projectPath, sourceRel, npmCache)
+		return classifyDirectOrigin(pkgName, directDeps, false)
+	case eco == "packagist" || base == "composer.lock":
+		directDeps := loadDirectComposerDeps(projectPath, sourceRel, composerCache)
+		return classifyDirectOrigin(pkgName, directDeps, true)
+	default:
+		return ""
+	}
+}
+
 // loadDirectNPMDeps 读取锁文件同级目录的 package.json，提取全部直接声明的依赖名
 func loadDirectNPMDeps(projectPath, sourceRel string, cache map[string]map[string]bool) map[string]bool {
 	if projectPath == "" {
@@ -461,11 +548,55 @@ func loadDirectNPMDeps(projectPath, sourceRel string, cache map[string]map[strin
 	return deps
 }
 
-func classifyNPMOrigin(pkgName string, directDeps map[string]bool) string {
+// loadDirectComposerDeps 读取 composer.lock 同级目录的 composer.json，提取直接依赖名（小写化）
+func loadDirectComposerDeps(projectPath, sourceRel string, cache map[string]map[string]bool) map[string]bool {
+	if projectPath == "" {
+		return nil
+	}
+	dir := filepath.Dir(filepath.FromSlash(sourceRel))
+	if dir == "." {
+		dir = ""
+	}
+	if deps, ok := cache[dir]; ok {
+		return deps
+	}
+
+	manifestPath := filepath.Join(projectPath, dir, "composer.json")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		cache[dir] = nil
+		return nil
+	}
+
+	var manifest struct {
+		Require    map[string]string `json:"require"`
+		RequireDev map[string]string `json:"require-dev"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		cache[dir] = nil
+		return nil
+	}
+
+	deps := make(map[string]bool, len(manifest.Require)+len(manifest.RequireDev))
+	for name := range manifest.Require {
+		deps[strings.ToLower(name)] = true
+	}
+	for name := range manifest.RequireDev {
+		deps[strings.ToLower(name)] = true
+	}
+	cache[dir] = deps
+	return deps
+}
+
+func classifyDirectOrigin(pkgName string, directDeps map[string]bool, caseInsensitive bool) string {
 	if len(directDeps) == 0 || pkgName == "" {
 		return ""
 	}
-	if directDeps[pkgName] {
+	key := pkgName
+	if caseInsensitive {
+		key = strings.ToLower(pkgName)
+	}
+	if directDeps[key] {
 		return model.OriginDirect
 	}
 	return model.OriginTransitive

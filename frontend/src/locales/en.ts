@@ -153,6 +153,22 @@ const en = {
         },
       },
     },
+    deadcode: {
+      name: 'deadcode',
+      summary: 'Go unreachable function analysis (whole-program RTA)',
+      description:
+        'Runs golang.org/x/tools/cmd/deadcode: whole-program reachability analysis from main packages to report unreachable Go functions across the module.',
+      option: {
+        includeTests: {
+          description:
+            'Pass -test to deadcode so test functions also count as entry points. Off by default: functions only reached by unit tests but never by production main packages are flagged as dead.',
+        },
+        includeGenerated: {
+          description:
+            'Pass -generated to deadcode to also report unreachable functions inside generated Go files. Off by default because generated code (protobuf, mocks, etc.) routinely emits unused helpers.',
+        },
+      },
+    },
     ruff: {
       name: 'ruff',
       summary: 'Python lint and security rules',
@@ -187,6 +203,24 @@ const en = {
         },
         todo: {
           description: 'Formatting of TODO comments (flake8-todos).',
+        },
+      },
+    },
+    ty: {
+      name: 'ty',
+      summary: 'Python static type checking (Astral ty)',
+      description:
+        'Runs Astral ty: fast static type checking for Python covering unresolved imports, invalid argument types, attribute errors and unreachable branches.',
+    },
+    bandit: {
+      name: 'bandit',
+      summary: 'Python security SAST with CWE tags (PyCQA Bandit)',
+      description:
+        'Runs PyCQA Bandit against Python code: injection, unsafe deserialization, weak crypto, risky subprocess/network calls and CWE-tagged security checks.',
+      option: {
+        includeTests: {
+          description:
+            'Also scan Python test directories and test_*.py files. Off by default because test suites routinely use assert statements and dummy credentials.',
         },
       },
     },
@@ -266,9 +300,9 @@ const en = {
     },
     'osv-scanner': {
       name: 'osv-scanner',
-      summary: 'JS/TS dependency vulnerabilities (CVE / GHSA via OSV)',
+      summary: 'Multi-language dependency vulnerabilities (JS/TS, Python, Java, PHP, C#)',
       description:
-        'Runs Google OSV-Scanner against package-lock.json, pnpm-lock.yaml, yarn.lock and bun.lock to find known dependency vulnerabilities (CVE / GHSA).',
+        'Runs Google OSV-Scanner against JS/TS, Python, Java, PHP and C# lockfiles and manifests to find known dependency vulnerabilities (CVE / GHSA).',
       option: {
         offline: {
           description:
@@ -289,6 +323,36 @@ const en = {
         redact: {
           description:
             'Pass --redact to gitleaks so matched secret values are masked before saving to the database or exporting reports. On by default for safety; turn off only when you need raw matched tokens locally.',
+        },
+      },
+    },
+    shellcheck: {
+      name: 'ShellCheck',
+      summary: 'Shell script static analysis (.sh / .bash / .ksh)',
+      description:
+        'Runs ShellCheck against .sh, .bash and .ksh scripts to catch quoting bugs, command injection hazards, syntax pitfalls and portability issues.',
+    },
+    hadolint: {
+      name: 'Hadolint',
+      summary: 'Dockerfile security, best practices and RUN shell checks',
+      description:
+        'Runs Hadolint against Dockerfile files to catch image security hazards, unpinned versions, cache-busting layers and RUN shell issues.',
+    },
+    actionlint: {
+      name: 'actionlint',
+      summary: 'GitHub Actions workflow static analysis (.github/workflows/*.yml)',
+      description:
+        'Runs actionlint against .github/workflows/*.yml files to catch GitHub Actions syntax errors, invalid expressions, runner typos and script injection hazards.',
+    },
+    trivy: {
+      name: 'Trivy IaC',
+      summary: 'Offline IaC misconfiguration audit (Dockerfile, Compose, K8s, Terraform)',
+      description:
+        'Runs Trivy in offline IaC config mode against Dockerfiles, Docker Compose, Kubernetes manifests, Helm charts and Terraform files to catch security misconfigurations.',
+      option: {
+        includeDockerfile: {
+          description:
+            'Include Dockerfile misconfiguration findings from Trivy. On by default; turn off if you already run Hadolint and want Trivy focused on Compose, Kubernetes and Terraform.',
         },
       },
     },
@@ -928,7 +992,7 @@ const en = {
     channelScopeProject: 'Per-project',
     channelPathTitle: '1. System PATH & user bin',
     channelPathLocations:
-      'System `PATH`, plus automatic fallback to `GOBIN` / `GOPATH/bin` / `~/go/bin`, `~/.cargo/bin`, `~/.dotnet/tools`, `%APPDATA%\\npm`, and `~/.local/bin`.',
+      'System `PATH`, plus automatic fallback to `GOBIN` / `GOPATH/bin` / `~/go/bin`, `~/.cargo/bin`, `~/.dotnet/tools`, `%APPDATA%\\npm`, Windows Python `Scripts/`, and `~/.local/bin`.',
     channelToolsDirTitle: '2. Custom & Fizzra tool dirs',
     channelToolsDirLocations:
       'Custom tool directories below / `scan.toolDirs` in `fizzra.yaml`, `FIZZRA_TOOLS_DIR`, and `tools/`, `_tools/`, `.tools/` folders (up to 2 levels under the `fizzra` binary dir or working dir, e.g. `demo/_tools/`) plus `bin/`. Supports standalone executables (`gitleaks.exe`, `osv-scanner.exe`, `phpstan.phar`) and up to 3 levels of unzipped release subfolders (`pmd-bin-*/bin/`, `spotbugs-*/bin/`).',
@@ -973,10 +1037,20 @@ const en = {
         'Install via `go install` (auto-detected from `GOPATH/bin` / `~/go/bin`), or drop a downloaded `gosec` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
       govulncheck:
         'Install via `go install` (auto-detected from `GOPATH/bin` / `~/go/bin`), or place the binary in `<fizzra>/tools/` or `FIZZRA_TOOLS_DIR`.',
+      deadcode:
+        "Install via `go install golang.org/x/tools/cmd/deadcode{'@'}latest` (`~/go/bin` is auto-detected even if not on PATH), or drop `deadcode.exe` into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.",
       'cargo-audit':
         'Install via `cargo install cargo-audit --locked` (auto-detected from `~/.cargo/bin`), or drop a downloaded `cargo-audit` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
       ruff:
         'Install via `pip install ruff` (also works through `python -m ruff`), or download the standalone `ruff` binary from GitHub Releases and drop it into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
+      ty:
+        'Standalone Rust binary by Astral — zero PATH setup needed:\n' +
+        '1. Option A (direct download): download `ty` from GitHub Releases and drop `ty.exe` into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`;\n' +
+        '2. Option B (Python package): run `pip install ty` or `uv tool install ty` (`~/.local/bin` and Windows Python `Scripts/` are auto-detected).\n' +
+        'Click Re-probe after placing it globally.',
+      bandit:
+        'Install via `pip install bandit` or `uv tool install bandit` (`~/.local/bin` and Windows Python `Scripts/` are auto-detected even when not on PATH), or place `bandit.exe` into `<fizzra>/tools/`.\n' +
+        'Overlapping Python security rules with `ruff` are automatically deduplicated by file and line.',
       oxlint:
         'Install via npm globally (`npm install -g oxlint`) or per-project (`npm i -D oxlint`), or drop a standalone `oxlint` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`:\n' +
         '1. Global npm installs under `%APPDATA%\\npm` (Windows) and `PATH` are auto-detected;\n' +
@@ -1002,13 +1076,33 @@ const en = {
         '1. Option A (direct download): download the binary from GitHub Releases above, rename it to `osv-scanner.exe` (or `osv-scanner`) and drop it into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (or `<project>/`);\n' +
         "2. Option B (package manager): run `go install github.com/google/osv-scanner/v2/cmd/osv-scanner{'@'}latest` or `brew install osv-scanner` (`~/go/bin` is auto-detected even if not on PATH);\n" +
         '3. Restart Fizzra if installed globally.\n' +
-        'Supports package-lock.json, pnpm-lock.yaml, yarn.lock and bun.lock in one pass.',
+        'Covers JS/TS (package-lock/pnpm/yarn/bun), Python (requirements/poetry/uv/pdm), Java (pom.xml/gradle), PHP (composer.lock) and C# (packages.lock.json) in one pass. Go and Rust are skipped to avoid duplicating govulncheck and cargo-audit.',
       gitleaks:
         'Standalone binary — works with zero PATH setup and no Go toolchain required:\n' +
         '1. Option A (direct download): download the release archive from GitHub Releases above and drop `gitleaks.exe` (or the unzipped folder) into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (or `<project>/`);\n' +
         "2. Option B (package manager): run `go install github.com/zricethezav/gitleaks/v8{'@'}latest` or `brew install gitleaks` (`~/go/bin` is auto-detected even if not on PATH);\n" +
         '3. Restart Fizzra if installed globally.\n' +
         'Scans working tree files with --redact enabled by default so raw secrets are never persisted.',
+      shellcheck:
+        'Standalone binary — works with zero PATH setup:\n' +
+        '1. Download `shellcheck.exe` (or unzip the release archive) from GitHub Releases into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`, or install via `winget install koalaman.shellcheck` / `scoop install shellcheck`;\n' +
+        '2. Click Re-probe above to activate immediately.\n' +
+        'Automatically skipped on repositories without `.sh`, `.bash`, or `.ksh` files.',
+      hadolint:
+        'Standalone binary — works with zero PATH setup:\n' +
+        '1. Download `hadolint-windows-x86_64.exe` from GitHub Releases and drop it directly into `<fizzra>/tools/` (no rename required, or rename to `hadolint.exe`), or install via `winget install hadolint.hadolint` / `scoop install hadolint`;\n' +
+        '2. Click Re-probe above to activate immediately.\n' +
+        'Automatically skipped on repositories without a Dockerfile.',
+      actionlint:
+        'Standalone Go binary (< 10 MB) — works with zero PATH setup:\n' +
+        "1. Download `actionlint.exe` from GitHub Releases into `<fizzra>/tools/`, or run `go install github.com/rhysd/actionlint/cmd/actionlint{'@'}latest` (`~/go/bin` is auto-detected);\n" +
+        '2. Click Re-probe above to activate immediately.\n' +
+        'Automatically skipped on repositories without `.github/workflows/*.yml` files.',
+      trivy:
+        'Standalone binary — runs 100% offline in IaC config mode using embedded Rego checks (no DB download):\n' +
+        '1. Download `trivy.exe` from GitHub Releases into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`, or install via `winget install AquaSecurity.Trivy` / `scoop install trivy`;\n' +
+        '2. Click Re-probe above to activate immediately.\n' +
+        'Covers Dockerfile, Docker Compose, Kubernetes YAML, Helm Chart and Terraform; skips automatically when no IaC manifests exist.',
       depcruise:
         'Install globally via `npm install -g dependency-cruiser` or per-project via `npm install --save-dev dependency-cruiser`:\n' +
         '1. Global installs in `PATH` or `%APPDATA%\\npm` are auto-detected after restarting Fizzra;\n' +

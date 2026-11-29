@@ -27,7 +27,7 @@ import (
 //  4. fizzra 可执行文件所在目录及当前工作目录（cwd）：自身目录、bin/、以及 2 层内名为 tools / _tools / .tools 的目录
 //  5. 单工具目录环境变量 FIZZRA_<TOOL>_HOME（如 FIZZRA_PMD_HOME、FIZZRA_OSV_SCANNER_HOME 等）
 //  6. 常见语言包管理器用户级 bin 目录兜底（GOBIN / GOPATH/bin / ~/go/bin、~/.cargo/bin、
-//     ~/.dotnet/tools、Windows %APPDATA%\npm、Unix ~/.local/bin）
+//     ~/.dotnet/tools、Windows %APPDATA%\npm、Python Scripts 与 ~/.local/bin）
 //
 // 项目级渠道（ResolveTool / ReadinessInProject）：
 //  7. <projectPath> 2 层内名为 tools / _tools / .tools 的目录（如 tools/、_tools/、demo/_tools/，目录内最多 3 层解压子目录）
@@ -170,7 +170,7 @@ func findGlobalToolFallback(name string) string {
 		}
 	}
 
-	// 5. 常见包管理器用户 bin 目录兜底（避免装了 go install / cargo / dotnet / npm -g 却漏配 PATH）
+	// 5. 常见包管理器用户 bin 目录兜底（避免装了 go install / cargo / dotnet / npm -g / pip 却漏配 PATH）
 	for _, dir := range userPackageBinDirs() {
 		if p := searchFlatDir(dir, name); p != "" {
 			return p
@@ -535,17 +535,40 @@ func userPackageBinDirs() []string {
 		add(filepath.Join(home, "go", "bin"))
 		add(filepath.Join(home, ".cargo", "bin"))
 		add(filepath.Join(home, ".dotnet", "tools"))
-		if runtime.GOOS != "windows" {
-			add(filepath.Join(home, ".local", "bin"))
-		}
+		// uv / pipx / pip --user 都会把单文件工具（ty、ruff、bandit 等）放入 ~/.local/bin（含 Windows）
+		add(filepath.Join(home, ".local", "bin"))
 	}
 
-	// Windows npm 全局默认目录（%APPDATA%\npm）
+	// Windows npm 全局目录与 Python 用户/默认安装 Scripts 目录
 	if runtime.GOOS == "windows" {
 		if appData := os.Getenv("APPDATA"); appData != "" {
 			add(filepath.Join(appData, "npm"))
+			addPythonScriptsDirs(filepath.Join(appData, "Python"), add)
+		}
+		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+			addPythonScriptsDirs(filepath.Join(localAppData, "Programs", "Python"), add)
 		}
 	}
 
 	return dirs
+}
+
+// addPythonScriptsDirs 扫描指定 Python 父目录下各版本的 Scripts/ 子目录（如 Python312/Scripts）
+func addPythonScriptsDirs(parent string, add func(string)) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(e.Name()), "python") {
+			continue
+		}
+		scripts := filepath.Join(parent, e.Name(), "Scripts")
+		if info, err := os.Stat(scripts); err == nil && info.IsDir() {
+			add(scripts)
+		}
+	}
 }

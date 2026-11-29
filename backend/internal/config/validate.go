@@ -85,6 +85,9 @@ const analyzerOptionsPath = "scan.analyzerOptions"
 // 两个要联网的分析器都列了 offline，与 scan.offline 的全局设置等价，配置与接口因此接受同一批键
 var knownAnalyzerOptionKeys = map[string][]string{
 	"ruff":        {"style", "docstrings", "annotations", "copyright", "naming", "pandas", "quotes", "todo"},
+	"bandit":      {"includeTests"},
+	"deadcode":    {"includeTests", "includeGenerated"},
+	"trivy":       {"includeDockerfile"},
 	"cargo-audit": {"offline", "scoredTransitive"},
 	"govulncheck": {"offline"},
 	"osv-scanner": {"offline", "scoredTransitive"},

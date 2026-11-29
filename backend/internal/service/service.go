@@ -1060,10 +1060,10 @@ func (s *Service) ToggleRule(ctx context.Context, id string, enabled bool) (*mod
 
 // SystemInfo 汇总服务器信息，供关于页面和命令行使用
 type SystemInfo struct {
-	Version      string                         `json:"version"`
-	Mode         string                         `json:"mode"`
-	Database     string                         `json:"database"`
-	Workspace    string                         `json:"workspace"`
+	Version   string `json:"version"`
+	Mode      string `json:"mode"`
+	Database  string `json:"database"`
+	Workspace string `json:"workspace"`
 	// WorkDir 是当前服务进程的工作目录，供面板说明相对路径基准及作为目录浏览器默认起点
 	WorkDir      string                         `json:"workDir"`
 	ConfigFile   string                         `json:"configFile"`

@@ -298,6 +298,20 @@ function installCommand(tool: string): string {
       return 'go install github.com/securego/gosec/v2/cmd/gosec@latest'
     case 'govulncheck':
       return 'go install golang.org/x/vuln/cmd/govulncheck@latest'
+    case 'deadcode':
+      return 'go install golang.org/x/tools/cmd/deadcode@latest'
+    case 'shellcheck':
+      return 'https://github.com/koalaman/shellcheck/releases'
+    case 'hadolint':
+      return 'https://github.com/hadolint/hadolint/releases'
+    case 'actionlint':
+      return 'go install github.com/rhysd/actionlint/cmd/actionlint@latest'
+    case 'ty':
+      return 'pip install ty'
+    case 'bandit':
+      return 'pip install bandit'
+    case 'trivy':
+      return 'https://github.com/aquasecurity/trivy/releases'
     case 'go':
       return 'Install Go from https://go.dev/dl/'
     case 'gofmt':
@@ -345,11 +359,13 @@ const ciSetup: Record<CiLanguage, { github: string; gitlab: string[]; image: str
           go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
           go install github.com/securego/gosec/v2/cmd/gosec@latest
           go install golang.org/x/vuln/cmd/govulncheck@latest
+          go install golang.org/x/tools/cmd/deadcode@latest
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"`,
     gitlab: [
       'go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest',
       'go install github.com/securego/gosec/v2/cmd/gosec@latest',
       'go install golang.org/x/vuln/cmd/govulncheck@latest',
+      'go install golang.org/x/tools/cmd/deadcode@latest',
       'export PATH="$PATH:$(go env GOPATH)/bin"',
     ],
     image: 'golang:1.27',
@@ -370,8 +386,8 @@ const ciSetup: Record<CiLanguage, { github: string; gitlab: string[]; image: str
           python-version: '3.12'
 
       - name: Install analyzers
-        run: pip install ruff`,
-    gitlab: ['pip install ruff'],
+        run: pip install ruff ty bandit`,
+    gitlab: ['pip install ruff ty bandit'],
     image: 'python:3.12',
   },
   javascript: {
