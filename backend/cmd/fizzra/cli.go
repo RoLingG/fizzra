@@ -168,29 +168,31 @@ func resolveTarget(ctx context.Context, app *App, opts cliOptions) (*model.Proje
 
 	// 复用已指向该目录的项目，反复的 CI 运行因此不会往数据库里塞一堆重复项
 	//
-	// 语言是重新检测的而不是直接信旧的。在语言检测存在之前注册的项目带着旧的硬编码
-	// "go"，沿用它会让 Go 分析器永远对着 Rust 代码树跑，而那正是这套检测要防的静默零
-	// 结果失败。重新检测也覆盖了仓库后来才加上清单文件这种常见情况
+	// 语言是重新检测的而不是直接信旧的。在语言检测存在之前注册的项目带着旧的硬编码 "go"，
+	// 沿用它会让 Go 分析器永远对着 Rust 代码树跑，而那正是这套检测要防的静默零结果失败。
+	// 重新检测也覆盖了仓库后来才加上清单文件这种常见情况
 	language, kind := detectLanguageKind(abs)
 
 	projects, err := app.Svc.ListProjects(ctx)
-	if err == nil {
-		for _, p := range projects {
-			if p.LocalPath == "" || !samePath(p.LocalPath, abs) {
-				continue
-			}
-			// Kind 也要比对：项目加了 wails.json 之后 language 仍是 go，
-			// 但 kind 从 go 变成 wails，只比语言会漏掉这次升级
-			if p.Language != language || p.Kind != kind {
-				updated, err := app.Svc.SetLanguage(ctx, p.ID, language, kind)
-				if err != nil {
-					// 不致命：扫描仍可用已存的值继续，但要说明，而不是静默扫错语言
-					return nil, fmt.Errorf("update language for %s: %w", p.Name, err)
-				}
-				return updated, nil
-			}
-			return &p.Project, nil
+	if err != nil {
+		// 读不到已有项目时不能往下走
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	for _, p := range projects {
+		if p.LocalPath == "" || !samePath(p.LocalPath, abs) {
+			continue
 		}
+		// Kind 也要比对：项目加了 wails.json 之后 language 仍是 go，
+		// 但 kind 从 go 变成 wails，只比语言会漏掉这次升级
+		if p.Language != language || p.Kind != kind {
+			updated, err := app.Svc.SetLanguage(ctx, p.ID, language, kind)
+			if err != nil {
+				// 不致命：扫描仍可用已存的值继续，但要说明，而不是静默扫错语言
+				return nil, fmt.Errorf("update language for %s: %w", p.Name, err)
+			}
+			return updated, nil
+		}
+		return &p.Project, nil
 	}
 
 	name := filepath.Base(abs)
@@ -920,7 +922,7 @@ type ciConfig struct {
 	// 结论会变；而缺工具是环境准备问题，CI 模板里常常是用户漏了一步 setup。
 	// 这个区分让前者的信号不被后者淹没
 	AllowSkipped bool
-	// PrintProject 把本次扫描注册的项目名输出到 stdout
+	// PrintProject 把本次扫描注册的项目名输出到 stderr
 	//
 	// 项目名不一定等于目录名，重名时会被追加哈希。调用方想对同一次扫描再取报告，
 	// 只能靠这个名字，猜目录名会在目录同名时取到另一个项目

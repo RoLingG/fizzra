@@ -306,7 +306,13 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 			analysis.Incomplete = true
 			analysis.NoAnalyzerRan = true
 			analysis.SkippedAnalyzers = skipped
-			analysis.SkipReasons = []string{err.Error()}
+			// 原因与名字一一对应，界面上每个分析器都能看到自己的说明。
+			// 只写一条会让其余的名字没有原因可显示
+			reasons := make([]string, len(skipped))
+			for i, name := range skipped {
+				reasons[i] = name + ": " + err.Error()
+			}
+			analysis.SkipReasons = reasons
 		}
 		return finish(analysis, err)
 	}

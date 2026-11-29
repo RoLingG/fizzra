@@ -80,8 +80,7 @@ const analyzerOptionsPath = "scan.analyzerOptions"
 // 东西都要加载的，为了回答「这个键合法吗」把它拖进来，会让配置依赖整个分析栈。
 // 代价是分析器新增选项时要同步这张表，否则该选项在 YAML 里静默不可用
 //
-// 两个要联网的分析器都列了 offline，与 scan.offline 的全局设置等价，配置与接口
-// 因此接受同一批键
+// 两个要联网的分析器都列了 offline，与 scan.offline 的全局设置等价，配置与接口因此接受同一批键
 var knownAnalyzerOptionKeys = map[string][]string{
 	"ruff": {"style", "docstrings", "annotations", "copyright", "naming",
 		"pandas", "quotes", "todo"},

@@ -442,23 +442,33 @@ func (s *Service) ListProjects(ctx context.Context) ([]ProjectSummary, error) {
 	out := make([]ProjectSummary, 0, len(projects))
 	for _, p := range projects {
 		summary := ProjectSummary{Project: p}
+
+		// 最近一次成功的分析，用来展示分数
 		if latest, err := s.Data.Analyses().LatestForProject(p.ID); err == nil {
 			summary.Latest = latest
 		} else if !errors.Is(err, store.ErrNotFound) {
 			s.Log.Warn("failed to load latest analysis", "project", p.ID, "err", err)
 		}
+
+		// 正在跑的项目分析，列表据此显示「扫描中」而不是上次时间
 		if inFlight, err := s.Data.Analyses().InFlightForProject(p.ID); err == nil {
 			summary.InFlight = inFlight
 		} else if !errors.Is(err, store.ErrNotFound) {
 			s.Log.Warn("failed to load in-flight analysis", "project", p.ID, "err", err)
 		}
+
+		// 最近一次失败的分析，用来区分「上次失败了」和「从没扫过」
 		if failed, err := s.Data.Analyses().LastFailedForProject(p.ID); err == nil {
 			summary.LastFailed = failed
 		} else if !errors.Is(err, store.ErrNotFound) {
 			s.Log.Warn("failed to load last failed analysis", "project", p.ID, "err", err)
 		}
+
+		// 聚合统计，没有历史时返回零值而不是 ErrNotFound
 		if stats, err := s.Data.Analyses().Stats(p.ID); err == nil {
 			summary.Stats = stats
+		} else {
+			s.Log.Warn("failed to load analysis stats", "project", p.ID, "err", err)
 		}
 		out = append(out, summary)
 	}
@@ -468,13 +478,13 @@ func (s *Service) ListProjects(ctx context.Context) ([]ProjectSummary, error) {
 // ProjectSummary 项目加上它最近的结果
 type ProjectSummary struct {
 	model.Project
-	// Latest 是最近一次成功的分析，用来显示分数和问题数
+	// Latest 最近一次成功的分析，用来显示分数和问题数
 	Latest *model.Analysis `json:"latest,omitempty"`
-	// InFlight 是正在进行中的分析，界面据此显示「扫描中」
+	// InFlight 正在进行中的分析，界面据此显示「扫描中」
 	// 与 Latest 分开是因为首次扫描时 Latest 为空，此时仍要能显示正在跑
 	InFlight *model.Analysis `json:"inFlight,omitempty"`
-	// LastFailed 是最近一次失败的分析，界面据此显示「扫描失败」而不是「从未」
-	// 不并进 Latest 是因为失败记录没有分数，混进去会让 0 分冒充成真实得分
+	// LastFailed 最近一次失败的分析，界面据此显示「扫描失败」而不是「从未」
+	// 不并进 Latest 是因为失败记录没有分数，合并进去计算会让 0 分影响真实得分
 	LastFailed *model.Analysis     `json:"lastFailed,omitempty"`
 	Stats      store.AnalysisStats `json:"stats"`
 }
