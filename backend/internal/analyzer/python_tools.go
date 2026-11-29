@@ -30,12 +30,9 @@ func (a *RuffAnalyzer) Description() string {
 func (a *RuffAnalyzer) Category() string   { return "lint" }
 func (a *RuffAnalyzer) Requires() []string { return []string{"ruff"} }
 
-// InstallHint 优先给模块形式，因为 Windows 上直接 pip install ruff 会把控制台
-// 脚本装到一个常常不在 PATH 上的目录，也就是 ProbeCommands 在运行时绕开的
-// 同一个问题
+// InstallHint 只给一条可直接复制的安装命令，`python -m ruff` 回退说明在前端 toolHints 词条里
 func (a *RuffAnalyzer) InstallHint() string {
-	return "pip install ruff\n" +
-		"      `python -m ruff` also works, and is found even when the console script is not on PATH."
+	return "pip install ruff"
 }
 
 // ProbeCommands 告诉可用性探测 python -m ruff 同样能满足该分析器

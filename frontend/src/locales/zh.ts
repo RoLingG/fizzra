@@ -17,8 +17,9 @@ const zh: Catalogue<typeof en> = {
   app: {
     brandSub: '代码质量审查',
     sections: '导航',
-    analyzersUnavailable: '没有不可用的分析器 | {count} 个分析器不可用',
-    tasksRunning: '没有运行中的任务 | {count} 个任务运行中',
+    // vue-i18n 两段式复数会把 count=1 映射到第 0 段，含 0 态必须写满三段（0 | 1 | 2+）
+    analyzersUnavailable: '没有不可用的分析器 | {count} 个分析器不可用 | {count} 个分析器不可用',
+    tasksRunning: '没有运行中的任务 | {count} 个任务运行中 | {count} 个任务运行中',
     footerCounts: '{projects} 个项目 · {rules} 条规则',
   },
 
@@ -501,7 +502,7 @@ const zh: Catalogue<typeof en> = {
     sortByFile: '按文件',
     sortByAnalyzer: '按分析器',
     sortNewest: '最新优先',
-    summary: '没有符合当前筛选条件的问题 | {count} 条问题符合当前筛选条件',
+    summary: '没有符合当前筛选条件的问题 | {count} 条问题符合当前筛选条件 | {count} 条问题符合当前筛选条件',
     empty: '没有符合当前筛选条件的问题。',
     colSeverity: '等级',
     colAnalyzer: '分析器',
@@ -1015,123 +1016,170 @@ const zh: Catalogue<typeof en> = {
     dirBrowserCancel: '取消',
     dirBrowserToolTag: '工具目录',
     usedBy: '供 {analyzers} 使用',
+    installPickOne: '以下 {count} 种方式任选其一',
+    installOr: '或',
+    installAdditive: '核心 + 可选补充',
+    installOptionalAddOn: '补充（可选）',
     toolHints: {
-      'golangci-lint':
-        '支持多渠道：执行 `go install`（即使 `~/go/bin` 未加入 PATH 也会自动探测），或从 GitHub Releases 下载预编译二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，全局放置后重启 Fizzra 即可。',
-      staticcheck:
-        '支持多渠道：执行 `go install`（自动探测 `GOPATH/bin` / `~/go/bin`），或把下载好的 `staticcheck` 二进制直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
-      gosec:
-        '支持多渠道：执行 `go install`（自动探测 `GOPATH/bin` / `~/go/bin`），或把下载好的 `gosec` 二进制直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
-      govulncheck:
-        '支持多渠道：执行 `go install`（自动探测 `GOPATH/bin` / `~/go/bin`），或把二进制放入 `<fizzra>/tools/` / `FIZZRA_TOOLS_DIR`。',
-      deadcode:
-        "支持多渠道：执行 `go install golang.org/x/tools/cmd/deadcode{'@'}latest`（即使 `~/go/bin` 未配进 PATH 也会自动探测），或把 `deadcode.exe` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。",
-      'cargo-audit':
-        '支持多渠道：执行 `cargo install cargo-audit --locked`（自动探测 `~/.cargo/bin`），或把下载的 `cargo-audit` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
-      ruff:
-        '支持多渠道：执行 `pip install ruff`（也会自动回退 `python -m ruff`），或从 GitHub Releases 下载单文件 `ruff` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
-      ty:
-        'Astral 出品的 Rust 单文件 Python 类型检查器，无需配置 PATH：\n' +
-        '1. 渠道 A（直接下载，推荐）：从 GitHub Releases 下载 `ty`，将 `ty.exe` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`；\n' +
-        '2. 渠道 B（Python 安装）：执行 `pip install ty` 或 `uv tool install ty`（自动探测 `~/.local/bin` 与 Windows Python `Scripts/`）。\n' +
-        '放入后点击上方「重新探测」即可立即生效。',
-      bandit:
-        '支持多渠道：执行 `pip install bandit` 或 `uv tool install bandit`（自动探测 `~/.local/bin` 与 Windows Python `Scripts/`，无需手动改 PATH），或将 `bandit.exe` 放入 `<fizzra>/tools/`。\n' +
-        '与 `ruff` 重叠的 Python 安全规则会按文件与行号自动去重，不重复扣分。',
-      oxlint:
-        '支持多渠道：经 npm 全局安装（`npm install -g oxlint`）、项目内安装（`npm i -D oxlint`），或下载独立 `oxlint` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`：\n' +
-        '1. 系统 `PATH` 与 Windows 默认 `%APPDATA%\\npm` 都会自动探测；\n' +
-        '2. 全局安装后重启 Fizzra 生效；项目本地安装扫描时自动生效。\n' +
-        '零配置开箱即用，不需要项目里有任何配置文件。',
-      biome:
-        "支持多渠道：经 npm 全局安装（`npm install -g {'@'}biomejs/biome`）、项目内安装（`npm i -D {'@'}biomejs/biome`），或从 GitHub Releases 下载独立 `biome` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`：\n" +
-        "1. 注意包名带作用域 `{'@'}biomejs/biome`（npm 上无作用域的 `biome` 是废弃的 0.3.x 版本）；\n" +
-        '2. 全局放入 `PATH`、`%APPDATA%\\npm` 或 `tools/` 后重启 Fizzra 生效。',
-      tsc:
-        '这个分析器用的是「被扫描项目自己的」TypeScript 编译器，不是全局装的那份：\n' +
-        '1. 在要被扫描的项目里执行上面那条命令；\n' +
-        '2. 项目里有 `.vue` 文件的话，再装一个 `vue-tsc`（`npm install --save-dev vue-tsc`）；\n' +
-        '3. 项目里需要有 `tsconfig.json`（或 `jsconfig.json`），类型检查按它的严格度设置进行。\n' +
-        '之所以不全局安装：换一份编译器，检查结果就不再是这个项目构建时看到的那些。',
-      knip:
-        '支持全局与项目内两种安装方式：\n' +
-        '1. 全局执行 `npm install -g knip`（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后重启 Fizzra）；\n' +
-        '2. 或在项目内执行 `npm install --save-dev knip`（自动从 `node_modules/.bin` 运行）。\n' +
-        '标准 JS/TS/Vite/Vue/React 项目无需额外配置 knip.json 即可开箱运行。',
-      'osv-scanner':
-        '单文件可执行程序，无需 Go 环境、无需改系统 PATH：\n' +
-        '1. 渠道 A（直接下载，推荐）：从上方 GitHub Releases 下载对应平台的二进制，重命名为 `osv-scanner.exe`（或 `osv-scanner`），直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（或 `<project>/` 根目录）；\n' +
-        "2. 渠道 B（命令行安装）：执行 `go install github.com/google/osv-scanner/v2/cmd/osv-scanner{'@'}latest` 或 `brew install osv-scanner`（即使 `~/go/bin` 未配进 PATH 也会自动探测）；\n" +
-        '3. 全局放置后重启 Fizzra 即可生效。\n' +
-        '一次通吃 JS/TS（package-lock/pnpm/yarn/bun）、Python（requirements/poetry/uv/pdm）、Java（pom.xml/gradle）、PHP（composer.lock）与 C#（packages.lock.json）；Go 与 Rust 自动跳过，避免与 govulncheck / cargo-audit 重复。',
-      gitleaks:
-        '单文件可执行程序，无需 Go 环境、无需改系统 PATH：\n' +
-        '1. 渠道 A（直接下载，推荐）：从上方 GitHub Releases 下载压缩包，将 `gitleaks.exe`（或整个解压目录）直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（或 `<project>/` 根目录）；\n' +
-        "2. 渠道 B（命令行安装）：执行 `go install github.com/zricethezav/gitleaks/v8{'@'}latest` 或 `brew install gitleaks`（即使 `~/go/bin` 未配进 PATH 也会自动探测）；\n" +
-        '3. 全局放置后重启 Fizzra 即可生效。\n' +
-        '默认开启 --redact 脱敏模式扫描工作区，不会把真实明文密钥写入数据库。',
-      shellcheck:
-        '单文件可执行程序，无需改系统 PATH：\n' +
-        '1. 从 GitHub Releases 下载 `shellcheck.exe`（或解压目录）放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，或执行 `winget install koalaman.shellcheck` / `scoop install shellcheck`；\n' +
-        '2. 点击上方「重新探测」即可立即生效。\n' +
-        '仓库不含 `.sh` / `.bash` / `.ksh` 脚本时会自动跳过。',
-      hadolint:
-        '单文件可执行程序，无需改系统 PATH：\n' +
-        '1. 从 GitHub Releases 下载 `hadolint-windows-x86_64.exe` 直接放入 `<fizzra>/tools/` 即可识别（无需重命名，也可改名为 `hadolint.exe`），或执行 `winget install hadolint.hadolint` / `scoop install hadolint`；\n' +
-        '2. 点击上方「重新探测」即可立即生效。\n' +
-        '仓库不含 Dockerfile 时会自动跳过。',
-      actionlint:
-        'Go 编译的单文件程序（< 10MB），无需改系统 PATH：\n' +
-        "1. 从 GitHub Releases 下载 `actionlint.exe` 放入 `<fizzra>/tools/`，或执行 `go install github.com/rhysd/actionlint/cmd/actionlint{'@'}latest`（自动探测 `~/go/bin`）；\n" +
-        '2. 点击上方「重新探测」即可立即生效。\n' +
-        '仓库不含 `.github/workflows/*.yml` 文件时会自动跳过。',
-      trivy:
-        '单文件可执行程序，IaC config 模式使用内嵌 Rego 规则 100% 离线运行（无需下载漏洞库）：\n' +
-        '1. 从 GitHub Releases 下载 `trivy.exe` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，或执行 `winget install AquaSecurity.Trivy` / `scoop install trivy`；\n' +
-        '2. 点击上方「重新探测」即可立即生效。\n' +
-        '覆盖 Dockerfile、Docker Compose、Kubernetes YAML、Helm Chart 与 Terraform；仓库无 IaC 清单时自动跳过。',
-      depcruise:
-        '支持全局与项目内两种安装方式：\n' +
-        '1. 全局执行 `npm install -g dependency-cruiser`（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后重启 Fizzra）；\n' +
-        '2. 或在项目内执行 `npm install --save-dev dependency-cruiser`（自动从 `node_modules/.bin` 运行）。\n' +
-        'Fizzra 以 --no-config 运行它，即使仓库没有 .dependency-cruiser.js 也能检测循环导入。',
-      jscpd:
-        '支持全局与项目内两种安装方式：\n' +
-        '1. 全局执行 `npm install -g jscpd`（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后重启 Fizzra）；\n' +
-        '2. 或在项目内执行 `npm install --save-dev jscpd`（自动从 `node_modules/.bin` 运行）。\n' +
-        'JSON 报告会输出到隔离的临时目录并在读取后自动清理，不会污染被扫描仓库。',
-      pmd:
-        '解压式发行版，无需改系统 PATH：\n' +
-        '1. 从上方 GitHub Releases 下载 `pmd-dist-*.zip`；\n' +
-        '2. 把解压后的 `pmd-bin-*` 文件夹直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（也可继续用 `FIZZRA_PMD_HOME` 或加入系统 `PATH`）；\n' +
-        '3. 全局放置后重启 Fizzra 即可自动识别。\n' +
-        '需要 PATH 上有 JDK 17 或更高版本。',
-      spotbugs:
-        '解压式发行版，无需改系统 PATH：\n' +
-        '1. 从上方 GitHub Releases 下载 `spotbugs-*.zip`；\n' +
-        '2. 把解压后的 `spotbugs-*` 文件夹直接放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（也可继续用 `FIZZRA_SPOTBUGS_HOME` 或加入系统 `PATH`）；\n' +
-        '3. 全局放置后重启 Fizzra 即可自动识别。\n' +
-        '需要 PATH 上有 JDK 17 或更高版本。它分析的是编译产物，所以先构建项目再扫描。',
-      cppcheck:
-        '可下载 `.msi` 安装（自动写入 `PATH`），也可将绿色版目录/可执行文件放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR`、`FIZZRA_CPPCHECK_HOME` 或 `<project>/tools/`：\n' +
-        '全局放置后重启 Fizzra 使其重新探测。\n' +
-        '不需要编译数据库，也不需要先构建项目。',
-      'clang-tidy':
-        '经 `pip install clang-tidy`（或 LLVM 发行包）安装，也可将 `clang-tidy` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`：\n' +
-        '安装或放入后重启 Fizzra 使其重新探测。\n' +
-        '分析 C++ 还需要机器上有 C/C++ 标准库（装过 VS 或 MinGW 即可），C 项目不受此限。',
-      roslynator:
-        '通过 .NET 全局工具安装，需要先装 .NET SDK 8 或更高版本：\n' +
-        '1. 执行上面那条命令（`~/.dotnet/tools` 即使未配进 PATH 也会自动探测）；\n' +
-        '2. 也可把二进制放进 `<fizzra>/tools/` 或 `FIZZRA_TOOLS_DIR`；\n' +
-        '3. 重启 Fizzra 使其重新探测。\n' +
-        '不需要往项目里加任何 NuGet 包，也不会改动 `.csproj`。',
-      phpstan:
-        '从上方 GitHub Releases 下载 `phpstan.phar`（需本机有 PHP 7.4+），phar 无需配置 PATH：\n' +
-        '1. 直接把 `phpstan.phar` 放进 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR`、`FIZZRA_PHPSTAN_HOME` 或 `<project>/tools/`（或 `<project>/`）；\n' +
-        '2. 确认 `php -v` 版本不低于 7.4；\n' +
-        '3. 全局放置后重启 Fizzra 即可生效。\n' +
-        '也可以用 composer 全局安装：`composer global require phpstan/phpstan`。',
+      actionlint: {
+        release:
+          '直接下载单文件 `actionlint.exe`（< 10MB）放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或自定义工具目录，无需改 PATH，点击上方「重新探测」生效。',
+        goInstall: '通过 Go 工具链安装（即使 `~/go/bin` 未加入 PATH 也会自动探测）。',
+        note: '仓库不含 `.github/workflows/*.yml` 文件时会自动跳过。',
+      },
+      bandit: {
+        pip: '通过 pip 安装（自动探测 `~/.local/bin` 与 Windows Python `Scripts/`，无需手动改 PATH）。',
+        uv: '使用 `uv` 隔离安装为全局命令，同样自动探测 `~/.local/bin`。',
+        note: '与 `ruff` 重叠的 Python 安全规则会按文件与行号自动去重，不重复扣分。',
+      },
+      biome: {
+        npmGlobal:
+          "全局安装（自动探测 `PATH` 与 `%APPDATA%\\npm`）；注意包名必须带作用域 `{'@'}biomejs/biome`（无作用域的 `biome` 是废弃的 0.3.x）。",
+        npmLocal: '在单个项目内安装，扫描该项目时自动从 `node_modules/.bin` 运行。',
+        release:
+          '下载独立 `biome` 二进制直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH。',
+      },
+      cargo: {
+        rustup: '未安装 Rust 工具链时，先通过 rustup 安装 `cargo` 与 `rustc`（默认同时附带 `clippy` 与 `rustfmt`）。',
+        components:
+          '已有 Rust 工具链但缺少组件时，一条命令同时补齐 `clippy` 与 `rustfmt`；安装后点击上方「重新探测」或重启 Fizzra 生效。',
+      },
+      'cargo-audit': {
+        cargoInstall: '通过 Cargo 安装（即使 `~/.cargo/bin` 未加入 PATH 也会自动探测）。',
+        release:
+          '下载预编译 `cargo-audit` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH。',
+      },
+      'clang-tidy': {
+        pip: '通过 pip 快速获取独立 `clang-tidy`（自动探测 `~/.local/bin` 与 Windows Python `Scripts/`）。',
+        release:
+          '从 LLVM 官方发行包安装，或将 `clang-tidy` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`。',
+        note: '分析 C++ 还需要机器上有 C/C++ 标准库（装过 Visual Studio 或 MinGW 即可）；纯 C 项目不受此限。',
+      },
+      cppcheck: {
+        release:
+          '下载 `.msi` 安装（自动写入 `PATH`），或将绿色版目录/可执行文件放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR`、`FIZZRA_CPPCHECK_HOME` 或 `<project>/tools/`。',
+        note: '不需要 `compile_commands.json` 编译数据库，也不需要先构建项目。',
+      },
+      deadcode: {
+        goInstall:
+          '通过 Go 官方工具链安装（即使 `~/go/bin` 未加入 PATH 也会自动探测），也可把 `deadcode.exe` 放入 `<fizzra>/tools/` 或 `FIZZRA_TOOLS_DIR`。',
+      },
+      depcruise: {
+        npmGlobal: '全局安装（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后点击「重新探测」或重启生效）。',
+        npmLocal: '在单个项目内安装，扫描该项目时自动从 `node_modules/.bin` 运行。',
+        note: 'Fizzra 以 `--no-config` 运行，即使仓库没有 `.dependency-cruiser.js` 也能检测循环导入。',
+      },
+      gitleaks: {
+        release:
+          '下载压缩包并将 `gitleaks.exe`（或整个解压目录）放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需 Go 环境、无需改 PATH。',
+        goInstall: '通过 Go 工具链安装（自动探测 `~/go/bin`；macOS 也可用 `brew install gitleaks`）。',
+        note: '默认开启 `--redact` 脱敏模式扫描工作区，不会把真实明文密钥写入数据库。',
+      },
+      go: {
+        download:
+          '`go vet` 随官方 Go 工具链一起分发。下载安装 Go 并确保 `go` 在系统 `PATH` 上，安装后点击上方「重新探测」或重启 Fizzra 生效。',
+      },
+      gofmt: {
+        download:
+          '`gofmt` 随官方 Go 工具链一起分发，不需要单独安装。安装 Go 并确保其 `bin/` 目录在系统 `PATH` 上，即可同时解锁 `gofmt` 与 `go-vet`。',
+      },
+      'golangci-lint': {
+        goInstall: '通过 Go 安装 v2 版本（即使 `~/go/bin` 未加入 PATH 也会自动探测）。',
+        release:
+          '下载预编译二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH。',
+      },
+      gosec: {
+        goInstall: '通过 Go 安装（自动探测 `GOPATH/bin` 与 `~/go/bin`）。',
+        release:
+          '下载预编译 `gosec` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH。',
+      },
+      govulncheck: {
+        goInstall:
+          '通过 Go 安装（自动探测 `GOPATH/bin` 与 `~/go/bin`），也可把二进制放入 `<fizzra>/tools/` 或 `FIZZRA_TOOLS_DIR`。',
+      },
+      hadolint: {
+        release:
+          '下载 `hadolint-windows-x86_64.exe` 直接放入 `<fizzra>/tools/` 即可识别（无需重命名，也可改名为 `hadolint.exe`），点击上方「重新探测」生效。',
+        winget: 'Windows 命令行安装（也支持 `scoop install hadolint` 或 macOS `brew install hadolint`）。',
+        note: '仓库不含 Dockerfile 时会自动跳过。',
+      },
+      jscpd: {
+        npmGlobal: '全局安装（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后点击「重新探测」或重启生效）。',
+        npmLocal: '在单个项目内安装，扫描该项目时自动从 `node_modules/.bin` 运行。',
+        note: 'JSON 报告会输出到隔离的临时目录并在读取后自动清理，不会污染被扫描仓库。',
+      },
+      knip: {
+        npmGlobal: '全局安装（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后点击「重新探测」或重启生效）。',
+        npmLocal: '在单个项目内安装，扫描该项目时自动从 `node_modules/.bin` 运行。',
+        note: '标准 JS/TS/Vite/Vue/React 项目无需额外配置 `knip.json` 即可开箱运行。',
+      },
+      'osv-scanner': {
+        release:
+          '下载对应平台单文件二进制（重命名为 `osv-scanner.exe` 或保留原名）放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需 Go 环境、无需改 PATH。',
+        goInstall: '通过 Go 工具链安装（自动探测 `~/go/bin`；macOS 也可用 `brew install osv-scanner`）。',
+        note: '一次通吃 JS/TS、Python、Java、PHP 与 C# 锁文件；Go 与 Rust 自动跳过，避免与 `govulncheck` / `cargo-audit` 重复。',
+      },
+      oxlint: {
+        npmGlobal: '全局安装（自动探测 `PATH` 与 `%APPDATA%\\npm`，安装后点击「重新探测」或重启生效）。',
+        npmLocal: '在单个项目内安装，扫描该项目时自动从 `node_modules/.bin` 运行。',
+        release:
+          '下载独立 `oxlint` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH。',
+        note: '零配置开箱即用，不需要项目里有任何配置文件。',
+      },
+      phpstan: {
+        release:
+          '下载 `phpstan.phar` 直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR`、`FIZZRA_PHPSTAN_HOME` 或 `<project>/tools/`，无需配置 PATH。',
+        composer: '通过 Composer 全局安装（需确保 Composer 全局 `bin` 目录在系统 `PATH` 上）。',
+        note: '需要本机 `PATH` 上有 PHP 7.4 或更高版本（可用 `php -v` 确认）。',
+      },
+      pmd: {
+        release:
+          '下载 `pmd-dist-*.zip`，把解压后的 `pmd-bin-*` 文件夹直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（也可设置 `FIZZRA_PMD_HOME` 或加入 `PATH`）。',
+        note: '需要本机 `PATH` 上有 JDK 17 或更高版本。',
+      },
+      roslynator: {
+        dotnetTool:
+          '通过 .NET 全局工具安装（即使 `~/.dotnet/tools` 未加入 PATH 也会自动探测；也可把二进制放入 `<fizzra>/tools/`）。',
+        note: '需要先装 .NET SDK 8 或更高版本；不会往项目添加 NuGet 包，也不改动 `.csproj`。',
+      },
+      ruff: {
+        pip: '通过 pip 安装（自动探测 Windows `Scripts/` 与 `~/.local/bin`，且会自动回退 `python -m ruff`）。',
+        release:
+          '下载独立单文件 `ruff` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需 Python 环境。',
+      },
+      shellcheck: {
+        release:
+          '下载单文件 `shellcheck.exe`（或解压目录）放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH，点击上方「重新探测」生效。',
+        winget: 'Windows 命令行安装（也支持 `scoop install shellcheck` 或 macOS `brew install shellcheck`）。',
+        note: '仓库不含 `.sh` / `.bash` / `.ksh` 脚本时会自动跳过。',
+      },
+      spotbugs: {
+        release:
+          '下载 `spotbugs-*.zip`，把解压后的 `spotbugs-*` 文件夹直接放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`（也可设置 `FIZZRA_SPOTBUGS_HOME` 或加入 `PATH`）。',
+        note: '需要本机 `PATH` 上有 JDK 17 或更高版本；SpotBugs 分析的是编译产物，扫描前需先构建项目。',
+      },
+      staticcheck: {
+        goInstall: '通过 Go 安装（自动探测 `GOPATH/bin` 与 `~/go/bin`）。',
+        release:
+          '下载预编译 `staticcheck` 二进制放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH。',
+      },
+      trivy: {
+        release:
+          '下载单文件 `trivy.exe` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH，点击上方「重新探测」生效。',
+        winget: 'Windows 命令行安装（也支持 `scoop install trivy` 或 macOS `brew install trivy`）。',
+        note: 'IaC config 模式使用内嵌 Rego 规则 100% 离线运行（无需下载漏洞库），覆盖 Dockerfile、Docker Compose、Kubernetes YAML、Helm Chart 与 Terraform；无 IaC 清单时自动跳过。',
+      },
+      tsc: {
+        typescript:
+          '在被扫描项目内安装 TypeScript（本分析器刻意运行项目自己的编译器，而非全局版本，确保与构建结果一致）。',
+        vueTsc: '若被扫描项目包含 `.vue` 文件，同时安装 `vue-tsc` 以检查模板与组件类型。',
+        note: '项目内需有 `tsconfig.json`（或 `jsconfig.json`），类型检查遵循其严格度配置。',
+      },
+      ty: {
+        pip: '通过 pip 安装（自动探测 `~/.local/bin` 与 Windows Python `Scripts/`；也可使用 `uv tool install ty`）。',
+        release:
+          'Astral 出品的 Rust 单文件二进制，直接下载 `ty.exe` 放入 `<fizzra>/tools/`、`FIZZRA_TOOLS_DIR` 或 `<project>/tools/`，无需改 PATH。',
+      },
     },
     allAvailable: '全局外部工具均已就绪',
     allAvailableSub: '这不代表每个项目都能跑全部检查：装在各项目里的工具由项目自己提供。',

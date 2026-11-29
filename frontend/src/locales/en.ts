@@ -1028,123 +1028,171 @@ const en = {
     dirBrowserCancel: 'Cancel',
     dirBrowserToolTag: 'tool dir',
     usedBy: 'used by {analyzers}',
+    installPickOne: 'Pick 1 of {count}',
+    installOr: 'OR',
+    installAdditive: 'Core + optional',
+    installOptionalAddOn: 'Optional add-on',
     toolHints: {
-      'golangci-lint':
-        'Install via `go install` (auto-detected even if `~/go/bin` is not on PATH), or download the prebuilt binary from GitHub Releases and drop it into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`. Restart Fizzra afterwards.',
-      staticcheck:
-        'Install via `go install` (auto-detected from `GOPATH/bin` / `~/go/bin`), or drop a downloaded `staticcheck` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
-      gosec:
-        'Install via `go install` (auto-detected from `GOPATH/bin` / `~/go/bin`), or drop a downloaded `gosec` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
-      govulncheck:
-        'Install via `go install` (auto-detected from `GOPATH/bin` / `~/go/bin`), or place the binary in `<fizzra>/tools/` or `FIZZRA_TOOLS_DIR`.',
-      deadcode:
-        "Install via `go install golang.org/x/tools/cmd/deadcode{'@'}latest` (`~/go/bin` is auto-detected even if not on PATH), or drop `deadcode.exe` into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.",
-      'cargo-audit':
-        'Install via `cargo install cargo-audit --locked` (auto-detected from `~/.cargo/bin`), or drop a downloaded `cargo-audit` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
-      ruff:
-        'Install via `pip install ruff` (also works through `python -m ruff`), or download the standalone `ruff` binary from GitHub Releases and drop it into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
-      ty:
-        'Standalone Rust binary by Astral — zero PATH setup needed:\n' +
-        '1. Option A (direct download): download `ty` from GitHub Releases and drop `ty.exe` into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`;\n' +
-        '2. Option B (Python package): run `pip install ty` or `uv tool install ty` (`~/.local/bin` and Windows Python `Scripts/` are auto-detected).\n' +
-        'Click Re-probe after placing it globally.',
-      bandit:
-        'Install via `pip install bandit` or `uv tool install bandit` (`~/.local/bin` and Windows Python `Scripts/` are auto-detected even when not on PATH), or place `bandit.exe` into `<fizzra>/tools/`.\n' +
-        'Overlapping Python security rules with `ruff` are automatically deduplicated by file and line.',
-      oxlint:
-        'Install via npm globally (`npm install -g oxlint`) or per-project (`npm i -D oxlint`), or drop a standalone `oxlint` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`:\n' +
-        '1. Global npm installs under `%APPDATA%\\npm` (Windows) and `PATH` are auto-detected;\n' +
-        '2. Restart Fizzra after a global install; per-project installs work immediately on scan.\n' +
-        'Checks out of the box with zero project config.',
-      biome:
-        "Install via npm globally (`npm install -g {'@'}biomejs/biome`) or per-project (`npm i -D {'@'}biomejs/biome`), or download the standalone `biome` binary from GitHub Releases into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`:\n" +
-        "1. Note the scoped package name `{'@'}biomejs/biome` (unscoped `biome` on npm is an abandoned 0.3.x package);\n" +
-        '2. Global installs in `PATH`, `%APPDATA%\\npm`, or `tools/` are auto-detected after restarting Fizzra.',
-      tsc:
-        'This analyzer runs the compiler of the project being scanned, not a globally installed one:\n' +
-        '1. Run the command above inside that project;\n' +
-        '2. If the project has `.vue` files, install `vue-tsc` as well (`npm install --save-dev vue-tsc`);\n' +
-        '3. The project needs a `tsconfig.json` (or `jsconfig.json`); type checking follows its strictness settings.\n' +
-        'It is not installed globally on purpose: a different compiler would report something other than what that project sees at build time.',
-      knip:
-        'Install globally via `npm install -g knip` or per-project via `npm install --save-dev knip`:\n' +
-        '1. Global installs in `PATH` or `%APPDATA%\\npm` are auto-detected after restarting Fizzra;\n' +
-        '2. Per-project installs in `node_modules/.bin` work automatically when scanning that project.\n' +
-        'Works out of the box on standard JS/TS/Vite/Vue/React repositories without a knip.json.',
-      'osv-scanner':
-        'Standalone binary — works with zero PATH setup and no Go toolchain required:\n' +
-        '1. Option A (direct download): download the binary from GitHub Releases above, rename it to `osv-scanner.exe` (or `osv-scanner`) and drop it into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (or `<project>/`);\n' +
-        "2. Option B (package manager): run `go install github.com/google/osv-scanner/v2/cmd/osv-scanner{'@'}latest` or `brew install osv-scanner` (`~/go/bin` is auto-detected even if not on PATH);\n" +
-        '3. Restart Fizzra if installed globally.\n' +
-        'Covers JS/TS (package-lock/pnpm/yarn/bun), Python (requirements/poetry/uv/pdm), Java (pom.xml/gradle), PHP (composer.lock) and C# (packages.lock.json) in one pass. Go and Rust are skipped to avoid duplicating govulncheck and cargo-audit.',
-      gitleaks:
-        'Standalone binary — works with zero PATH setup and no Go toolchain required:\n' +
-        '1. Option A (direct download): download the release archive from GitHub Releases above and drop `gitleaks.exe` (or the unzipped folder) into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (or `<project>/`);\n' +
-        "2. Option B (package manager): run `go install github.com/zricethezav/gitleaks/v8{'@'}latest` or `brew install gitleaks` (`~/go/bin` is auto-detected even if not on PATH);\n" +
-        '3. Restart Fizzra if installed globally.\n' +
-        'Scans working tree files with --redact enabled by default so raw secrets are never persisted.',
-      shellcheck:
-        'Standalone binary — works with zero PATH setup:\n' +
-        '1. Download `shellcheck.exe` (or unzip the release archive) from GitHub Releases into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`, or install via `winget install koalaman.shellcheck` / `scoop install shellcheck`;\n' +
-        '2. Click Re-probe above to activate immediately.\n' +
-        'Automatically skipped on repositories without `.sh`, `.bash`, or `.ksh` files.',
-      hadolint:
-        'Standalone binary — works with zero PATH setup:\n' +
-        '1. Download `hadolint-windows-x86_64.exe` from GitHub Releases and drop it directly into `<fizzra>/tools/` (no rename required, or rename to `hadolint.exe`), or install via `winget install hadolint.hadolint` / `scoop install hadolint`;\n' +
-        '2. Click Re-probe above to activate immediately.\n' +
-        'Automatically skipped on repositories without a Dockerfile.',
-      actionlint:
-        'Standalone Go binary (< 10 MB) — works with zero PATH setup:\n' +
-        "1. Download `actionlint.exe` from GitHub Releases into `<fizzra>/tools/`, or run `go install github.com/rhysd/actionlint/cmd/actionlint{'@'}latest` (`~/go/bin` is auto-detected);\n" +
-        '2. Click Re-probe above to activate immediately.\n' +
-        'Automatically skipped on repositories without `.github/workflows/*.yml` files.',
-      trivy:
-        'Standalone binary — runs 100% offline in IaC config mode using embedded Rego checks (no DB download):\n' +
-        '1. Download `trivy.exe` from GitHub Releases into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`, or install via `winget install AquaSecurity.Trivy` / `scoop install trivy`;\n' +
-        '2. Click Re-probe above to activate immediately.\n' +
-        'Covers Dockerfile, Docker Compose, Kubernetes YAML, Helm Chart and Terraform; skips automatically when no IaC manifests exist.',
-      depcruise:
-        'Install globally via `npm install -g dependency-cruiser` or per-project via `npm install --save-dev dependency-cruiser`:\n' +
-        '1. Global installs in `PATH` or `%APPDATA%\\npm` are auto-detected after restarting Fizzra;\n' +
-        '2. Per-project installs in `node_modules/.bin` work automatically when scanning that project.\n' +
-        'Fizzra runs it with --no-config so circular imports are detected even when the repository has no .dependency-cruiser.js.',
-      jscpd:
-        'Install globally via `npm install -g jscpd` or per-project via `npm install --save-dev jscpd`:\n' +
-        '1. Global installs in `PATH` or `%APPDATA%\\npm` are auto-detected after restarting Fizzra;\n' +
-        '2. Per-project installs in `node_modules/.bin` work automatically when scanning that project.\n' +
-        'Reports are written to an isolated temporary directory and cleaned up automatically.',
-      pmd:
-        'Ships as a zip — no PATH edit needed:\n' +
-        '1. Download `pmd-dist-*.zip` from GitHub Releases above;\n' +
-        '2. Unzip the `pmd-bin-*` folder directly into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (alternatively set `FIZZRA_PMD_HOME` or add `pmd-bin-*/bin` to `PATH`);\n' +
-        '3. Restart Fizzra if installed globally.\n' +
-        'Requires a JDK 17 or newer on PATH.',
-      spotbugs:
-        'Ships as a zip — no PATH edit needed:\n' +
-        '1. Download `spotbugs-*.zip` from GitHub Releases above;\n' +
-        '2. Unzip the `spotbugs-*` folder directly into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (alternatively set `FIZZRA_SPOTBUGS_HOME` or add `spotbugs-*/bin` to `PATH`);\n' +
-        '3. Restart Fizzra if installed globally.\n' +
-        'Requires a JDK 17 or newer on PATH. It analyses compiled output, so build the project before scanning.',
-      cppcheck:
-        'Install via the `.msi` installer (adds `PATH`), or place a portable `cppcheck` folder/binary in `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, `FIZZRA_CPPCHECK_HOME`, or `<project>/tools/`:\n' +
-        'Restart Fizzra afterwards so it probes again.\n' +
-        'Needs no compilation database and no build step.',
-      'clang-tidy':
-        'Install via `pip install clang-tidy` (or LLVM release package), or place the `clang-tidy` binary in `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`:\n' +
-        'Restart Fizzra afterwards so it probes again.\n' +
-        'Analysing C++ also needs a C/C++ standard library on the machine (Visual Studio or MinGW provides one); plain C does not.',
-      roslynator:
-        'Installed as a .NET global tool; needs the .NET SDK 8 or newer first:\n' +
-        '1. Run the command above (`~/.dotnet/tools` is auto-detected even if not on PATH);\n' +
-        '2. Or place the binary in `<fizzra>/tools/` / `FIZZRA_TOOLS_DIR`;\n' +
-        '3. Restart Fizzra so it probes again.\n' +
-        'Adds no NuGet package to the project and does not modify the `.csproj`.',
-      phpstan:
-        'Download `phpstan.phar` from GitHub Releases above (requires PHP 7.4+ on PATH) — no PATH edit needed for the phar:\n' +
-        '1. Drop `phpstan.phar` directly into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, `FIZZRA_PHPSTAN_HOME`, or `<project>/tools/` (or `<project>/`);\n' +
-        '2. Make sure `php -v` reports 7.4 or newer;\n' +
-        '3. Restart Fizzra if placed globally.\n' +
-        'Composer works too: `composer global require phpstan/phpstan`.',
+      actionlint: {
+        release:
+          'Download the standalone `actionlint.exe` (< 10 MB) into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or a custom tool directory — no PATH edit needed; click Re-probe above.',
+        goInstall: 'Install with Go (`~/go/bin` is auto-detected even if not on PATH).',
+        note: 'Automatically skipped on repositories without `.github/workflows/*.yml` files.',
+      },
+      bandit: {
+        pip: 'Install via pip (`~/.local/bin` and Windows Python `Scripts/` are auto-detected without PATH edits).',
+        uv: 'Install as an isolated global tool with `uv` (`~/.local/bin` is auto-detected).',
+        note: 'Overlapping Python security rules with `ruff` are automatically deduplicated by file and line.',
+      },
+      biome: {
+        npmGlobal:
+          "Install globally (`PATH` and Windows `%APPDATA%\\npm` are auto-detected); note the scoped name `{'@'}biomejs/biome` (unscoped `biome` on npm is an abandoned 0.3.x package).",
+        npmLocal: 'Install per-project; automatically invoked from `node_modules/.bin` on scan.',
+        release:
+          'Download the standalone `biome` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` with zero PATH setup.',
+      },
+      cargo: {
+        rustup:
+          'If Rust is not installed yet, install `cargo` and `rustc` via rustup (which ships with `clippy` and `rustfmt` by default).',
+        components:
+          'If Rust is already installed without these components, add both `clippy` and `rustfmt` in one command, then click Re-probe or restart Fizzra.',
+      },
+      'cargo-audit': {
+        cargoInstall: 'Install via Cargo (`~/.cargo/bin` is auto-detected even if not on PATH).',
+        release:
+          'Download a prebuilt `cargo-audit` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` with no PATH setup.',
+      },
+      'clang-tidy': {
+        pip: 'Quickly install a standalone `clang-tidy` via pip (`~/.local/bin` and Windows Python `Scripts/` are auto-detected).',
+        release:
+          'Install from the official LLVM release, or drop the `clang-tidy` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/`.',
+        note: 'Analysing C++ also requires a C/C++ standard library on the machine (Visual Studio or MinGW provides one); plain C does not.',
+      },
+      cppcheck: {
+        release:
+          'Install via the `.msi` installer (adds `PATH`), or place a portable `cppcheck` folder/binary in `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, `FIZZRA_CPPCHECK_HOME`, or `<project>/tools/`.',
+        note: 'Needs no `compile_commands.json` compilation database and no prior build step.',
+      },
+      deadcode: {
+        goInstall:
+          'Install via the official Go toolchain (`~/go/bin` is auto-detected even if not on PATH), or drop `deadcode.exe` into `<fizzra>/tools/` or `FIZZRA_TOOLS_DIR`.',
+      },
+      depcruise: {
+        npmGlobal: 'Install globally (`PATH` and `%APPDATA%\\npm` are auto-detected; click Re-probe or restart afterwards).',
+        npmLocal: 'Install per-project; automatically invoked from `node_modules/.bin` on scan.',
+        note: 'Fizzra runs it with `--no-config` so circular imports are detected even without a `.dependency-cruiser.js`.',
+      },
+      gitleaks: {
+        release:
+          'Download the release archive and drop `gitleaks.exe` (or the unzipped folder) into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` — no Go toolchain or PATH edit needed.',
+        goInstall: 'Install via Go (`~/go/bin` is auto-detected; macOS also supports `brew install gitleaks`).',
+        note: 'Scans working tree files with `--redact` enabled by default so raw secrets are never persisted.',
+      },
+      go: {
+        download:
+          '`go vet` ships with the official Go toolchain. Install Go and ensure `go` is on `PATH`, then click Re-probe or restart Fizzra.',
+      },
+      gofmt: {
+        download:
+          '`gofmt` ships with the official Go toolchain — no separate install needed. Installing Go on `PATH` unlocks both `gofmt` and `go-vet`.',
+      },
+      'golangci-lint': {
+        goInstall: 'Install v2 via Go (`~/go/bin` is auto-detected even if not on PATH).',
+        release:
+          'Download a prebuilt binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` with no PATH edit.',
+      },
+      gosec: {
+        goInstall: 'Install via Go (`GOPATH/bin` and `~/go/bin` are auto-detected).',
+        release:
+          'Download a prebuilt `gosec` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` with no PATH edit.',
+      },
+      govulncheck: {
+        goInstall:
+          'Install via Go (`GOPATH/bin` and `~/go/bin` are auto-detected), or place the binary in `<fizzra>/tools/` or `FIZZRA_TOOLS_DIR`.',
+      },
+      hadolint: {
+        release:
+          'Download `hadolint-windows-x86_64.exe` directly into `<fizzra>/tools/` (no rename required, or rename to `hadolint.exe`) and click Re-probe above.',
+        winget: 'Install on Windows via winget (`scoop install hadolint` and macOS `brew install hadolint` also work).',
+        note: 'Automatically skipped on repositories without a Dockerfile.',
+      },
+      jscpd: {
+        npmGlobal: 'Install globally (`PATH` and `%APPDATA%\\npm` are auto-detected; click Re-probe or restart afterwards).',
+        npmLocal: 'Install per-project; automatically invoked from `node_modules/.bin` on scan.',
+        note: 'JSON reports are written to an isolated temporary directory and cleaned up automatically.',
+      },
+      knip: {
+        npmGlobal: 'Install globally (`PATH` and `%APPDATA%\\npm` are auto-detected; click Re-probe or restart afterwards).',
+        npmLocal: 'Install per-project; automatically invoked from `node_modules/.bin` on scan.',
+        note: 'Works out of the box on standard JS/TS/Vite/Vue/React repositories without a `knip.json`.',
+      },
+      'osv-scanner': {
+        release:
+          'Download the standalone binary (rename to `osv-scanner.exe` or keep the release filename) into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` — no Go toolchain or PATH edit needed.',
+        goInstall: 'Install via Go (`~/go/bin` is auto-detected; macOS also supports `brew install osv-scanner`).',
+        note: 'Covers JS/TS, Python, Java, PHP, and C# lockfiles in one pass; Go and Rust are skipped to avoid duplicating `govulncheck` and `cargo-audit`.',
+      },
+      oxlint: {
+        npmGlobal: 'Install globally (`PATH` and `%APPDATA%\\npm` are auto-detected; click Re-probe or restart afterwards).',
+        npmLocal: 'Install per-project; automatically invoked from `node_modules/.bin` on scan.',
+        release:
+          'Download a standalone `oxlint` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` with no PATH edit.',
+        note: 'Checks out of the box with zero project config.',
+      },
+      phpstan: {
+        release:
+          'Download `phpstan.phar` directly into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, `FIZZRA_PHPSTAN_HOME`, or `<project>/tools/` with no PATH edit.',
+        composer: 'Install globally via Composer (make sure Composer global `bin` is on `PATH`).',
+        note: 'Requires PHP 7.4 or newer on `PATH` (check with `php -v`).',
+      },
+      pmd: {
+        release:
+          'Download `pmd-dist-*.zip` and unzip the `pmd-bin-*` folder into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (or set `FIZZRA_PMD_HOME` / add to `PATH`).',
+        note: 'Requires a JDK 17 or newer on `PATH`.',
+      },
+      roslynator: {
+        dotnetTool:
+          'Install as a .NET global tool (`~/.dotnet/tools` is auto-detected even if not on PATH; or drop the binary into `<fizzra>/tools/`).',
+        note: 'Needs .NET SDK 8 or newer; adds no NuGet package to the project and does not modify `.csproj`.',
+      },
+      ruff: {
+        pip: 'Install via pip (Windows `Scripts/` and `~/.local/bin` are auto-detected, and `python -m ruff` works as fallback).',
+        release:
+          'Download the standalone `ruff` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` — no Python required.',
+      },
+      shellcheck: {
+        release:
+          'Download `shellcheck.exe` (or unzip the release archive) into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` — no PATH edit needed; click Re-probe above.',
+        winget: 'Install on Windows via winget (`scoop install shellcheck` and macOS `brew install shellcheck` also work).',
+        note: 'Automatically skipped on repositories without `.sh`, `.bash`, or `.ksh` files.',
+      },
+      spotbugs: {
+        release:
+          'Download `spotbugs-*.zip` and unzip the `spotbugs-*` folder into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` (or set `FIZZRA_SPOTBUGS_HOME` / add to `PATH`).',
+        note: 'Requires JDK 17 or newer on `PATH`. SpotBugs analyses compiled bytecode, so build the project before scanning.',
+      },
+      staticcheck: {
+        goInstall: 'Install via Go (`GOPATH/bin` and `~/go/bin` are auto-detected).',
+        release:
+          'Download a prebuilt `staticcheck` binary into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` with no PATH edit.',
+      },
+      trivy: {
+        release:
+          'Download `trivy.exe` into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` — no PATH edit needed; click Re-probe above.',
+        winget: 'Install on Windows via winget (`scoop install trivy` and macOS `brew install trivy` also work).',
+        note: 'IaC config mode runs 100% offline with embedded Rego checks (no DB download), covering Dockerfile, Docker Compose, Kubernetes YAML, Helm Chart, and Terraform; skips automatically when no IaC manifests exist.',
+      },
+      tsc: {
+        typescript:
+          'Install TypeScript inside the scanned project (this analyzer deliberately runs the project’s own compiler so results match its build).',
+        vueTsc: 'If the scanned project contains `.vue` files, also install `vue-tsc` for template and component type checks.',
+        note: 'Requires a `tsconfig.json` (or `jsconfig.json`) in the project; type checking follows its strictness settings.',
+      },
+      ty: {
+        pip: 'Install via pip (`~/.local/bin` and Windows Python `Scripts/` are auto-detected; `uv tool install ty` also works).',
+        release:
+          'Standalone Rust binary by Astral — download `ty.exe` directly into `<fizzra>/tools/`, `FIZZRA_TOOLS_DIR`, or `<project>/tools/` with no PATH edit.',
+      },
     },
     allAvailable: 'Global external tools are ready',
     allAvailableSub:

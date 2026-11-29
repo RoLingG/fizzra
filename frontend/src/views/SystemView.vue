@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import { ApiError, reportError, systemApi } from '@/api/client'
 import type { AnalyzerOption, AnalyzerReadiness, DirListing, SystemInfo } from '@/api/types'
 import { localizeAnalyzerDescription, localizeAnalyzerOptions } from '@/locales/analyzerText'
+import { resolveToolInstallGuide } from '@/data/toolGuides'
 
 const { t, te } = useI18n()
 
@@ -142,6 +143,7 @@ async function submitToolDir(raw: string): Promise<boolean> {
   try {
     const next = [...(info.value?.toolDirs ?? []), dir]
     info.value = await systemApi.setToolDirs(next)
+    window.dispatchEvent(new CustomEvent('fizzra:system-info', { detail: info.value }))
     newToolDir.value = ''
     ElMessage.success(t('system.toolDirsSaved'))
     return true
@@ -200,6 +202,7 @@ async function removeToolDir(dir: string) {
   try {
     const next = (info.value?.toolDirs ?? []).filter((d) => d !== dir)
     info.value = await systemApi.setToolDirs(next)
+    window.dispatchEvent(new CustomEvent('fizzra:system-info', { detail: info.value }))
     ElMessage.success(t('system.toolDirsSaved'))
   } catch (error) {
     reportError(error, t('errors.loadSystem'))
@@ -214,6 +217,7 @@ async function reprobeTools() {
   reprobing.value = true
   try {
     info.value = await systemApi.reprobe()
+    window.dispatchEvent(new CustomEvent('fizzra:system-info', { detail: info.value }))
     ElMessage.success(t('system.toolDirsReprobed'))
   } catch (error) {
     reportError(error, t('errors.loadSystem'))
@@ -268,58 +272,23 @@ const missingTools = computed(() => {
   }
   return [...seen.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([tool, { usedBy, hint }]) => ({
-      tool,
-      // 分析器和工具同名时不重复一遍，「oxlint 供 oxlint 使用」不携带信息
-      usedBy: usedBy.filter((name) => name !== tool),
-      install: hint || installCommand(tool),
-      steps: toolSteps(tool, usedBy),
-    }))
+    .map(([tool, { usedBy, hint }]) => {
+      const guide = resolveToolInstallGuide(
+        [tool, ...usedBy],
+        hint || `go install ${tool}@latest`,
+        t,
+        te,
+      )
+      return {
+        tool,
+        // 分析器和工具同名时不重复一遍，「oxlint 供 oxlint 使用」不携带信息
+        usedBy: usedBy.filter((name) => name !== tool),
+        methods: guide.methods,
+        mode: guide.mode,
+        note: guide.note,
+      }
+    })
 })
-
-// 优先按工具名取分步安装说明，缺条目时回退到依赖它的分析器名（如 npx -> tsc），
-// 全都缺失时返回空串，避免 vue-i18n 回显裸键名
-function toolSteps(tool: string, usedBy: string[]): string {
-  if (te(`system.toolHints.${tool}`)) return t(`system.toolHints.${tool}`)
-  for (const name of usedBy) {
-    if (te(`system.toolHints.${name}`)) return t(`system.toolHints.${name}`)
-  }
-  return ''
-}
-
-// 安装路径上游可能变化，集中在一处维护
-function installCommand(tool: string): string {
-  switch (tool) {
-    case 'golangci-lint':
-      return 'go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest'
-    case 'staticcheck':
-      return 'go install honnef.co/go/tools/cmd/staticcheck@latest'
-    case 'gosec':
-      return 'go install github.com/securego/gosec/v2/cmd/gosec@latest'
-    case 'govulncheck':
-      return 'go install golang.org/x/vuln/cmd/govulncheck@latest'
-    case 'deadcode':
-      return 'go install golang.org/x/tools/cmd/deadcode@latest'
-    case 'shellcheck':
-      return 'https://github.com/koalaman/shellcheck/releases'
-    case 'hadolint':
-      return 'https://github.com/hadolint/hadolint/releases'
-    case 'actionlint':
-      return 'go install github.com/rhysd/actionlint/cmd/actionlint@latest'
-    case 'ty':
-      return 'pip install ty'
-    case 'bandit':
-      return 'pip install bandit'
-    case 'trivy':
-      return 'https://github.com/aquasecurity/trivy/releases'
-    case 'go':
-      return 'Install Go from https://go.dev/dl/'
-    case 'gofmt':
-      return 'Ships with the Go toolchain'
-    default:
-      return `go install ${tool}@latest`
-  }
-}
 
 // 先转义再替换反引号，顺序不能反
 function renderInlineCode(text: string): string {
@@ -806,15 +775,33 @@ onMounted(async () => {
           <div class="install-head">
             <strong class="mono">{{ item.tool }}</strong>
             <span v-if="item.usedBy.length" class="muted">{{ t('system.usedBy', { analyzers: item.usedBy.join(', ') }) }}</span>
+            <span v-if="item.methods.length > 1" class="install-mode-badge">
+              {{
+                item.mode === 'additive'
+                  ? t('system.installAdditive')
+                  : t('system.installPickOne', { count: item.methods.length })
+              }}
+            </span>
           </div>
-          <div class="install-cmd">
-            <code class="mono">{{ item.install }}</code>
-            <el-button size="small" text :icon="'CopyDocument'" @click="copy(item.install)">
-              {{ t('common.copy') }}
-            </el-button>
+          <div class="install-methods">
+            <template v-for="(method, idx) in item.methods" :key="idx">
+              <div v-if="idx > 0" class="install-divider" role="separator">
+                <span>{{ item.mode === 'additive' ? t('system.installOptionalAddOn') : t('system.installOr') }}</span>
+              </div>
+              <div class="install-method">
+                <div class="install-cmd">
+                  <code class="mono">{{ method.command }}</code>
+                  <el-button size="small" text :icon="'CopyDocument'" @click="copy(method.command)">
+                    {{ t('common.copy') }}
+                  </el-button>
+                </div>
+                <!-- hint 已由 renderInlineCode 转义，只能经 v-html 渲染，不要改插值 -->
+                <p v-if="method.hint" class="install-steps" v-html="renderInlineCode(method.hint)" />
+              </div>
+            </template>
           </div>
-          <!-- steps 已由 renderInlineCode 转义，只能经 v-html 渲染，不要改插值 -->
-          <p v-if="item.steps" class="install-steps" v-html="renderInlineCode(item.steps)" />
+          <!-- note 已由 renderInlineCode 转义，只能经 v-html 渲染，不要改插值 -->
+          <p v-if="item.note" class="install-note" v-html="renderInlineCode(item.note)" />
         </div>
       </section>
 
@@ -1171,11 +1158,49 @@ onMounted(async () => {
 
 .install-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--s-xs);
   font-size: 12px;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   flex-wrap: wrap;
+}
+
+.install-mode-badge {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-card);
+  color: var(--text-muted);
+}
+
+.install-methods {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-xs);
+}
+
+.install-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--s-xs);
+  margin: 2px 0;
+  font-size: 11px;
+  color: var(--text-soft);
+}
+
+.install-divider::before,
+.install-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.install-method {
+  display: flex;
+  flex-direction: column;
 }
 
 .install-cmd {
@@ -1202,15 +1227,27 @@ onMounted(async () => {
 
 /* 保留换行，分步说明才有先后顺序 */
 .install-steps {
-  margin: var(--s-xs) 0 0;
+  margin: 5px 0 0;
   font: var(--t-body-sm);
   font-size: 12.5px;
-  line-height: 1.75;
+  line-height: 1.7;
   color: var(--text-muted);
   white-space: pre-line;
 }
 
-.install-steps :deep(code) {
+.install-note {
+  margin: var(--s-sm) 0 0;
+  padding-top: var(--s-xs);
+  border-top: 1px dashed var(--border);
+  font: var(--t-body-sm);
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-muted);
+  white-space: pre-line;
+}
+
+.install-steps :deep(code),
+.install-note :deep(code) {
   font-family: var(--font-mono);
   font-size: 12px;
   padding: 1px 5px;

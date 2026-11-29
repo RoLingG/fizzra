@@ -23,10 +23,11 @@ const server = await createServer({
   logLevel: 'error',
 })
 
-let en, zh
+let en, zh, TOOL_GUIDE_SPECS
 try {
   ;({ default: en } = await server.ssrLoadModule('/src/locales/en.ts'))
   ;({ default: zh } = await server.ssrLoadModule('/src/locales/zh.ts'))
+  ;({ TOOL_GUIDE_SPECS } = await server.ssrLoadModule('/src/data/toolGuides.ts'))
 } finally {
   await server.close()
 }
@@ -91,6 +92,15 @@ check(
   t('projectsView.deleteBody', { name: 'my-app' }),
   '将删除「my-app」及其分析历史与问题记录。仓库本身不受影响。',
 )
+check('zh 0 analyzers', t('app.analyzersUnavailable', 0), '没有不可用的分析器')
+check('zh 1 analyzer', t('app.analyzersUnavailable', 1), '1 个分析器不可用')
+check('zh 3 analyzers', t('app.analyzersUnavailable', 3), '3 个分析器不可用')
+check('zh 0 tasks', t('app.tasksRunning', 0), '没有运行中的任务')
+check('zh 1 task', t('app.tasksRunning', 1), '1 个任务运行中')
+check('zh 2 tasks', t('app.tasksRunning', 2), '2 个任务运行中')
+check('zh 0 issues summary', t('issue.summary', 0), '没有符合当前筛选条件的问题')
+check('zh 1 issue summary', t('issue.summary', 1), '1 条问题符合当前筛选条件')
+check('zh 5 issues summary', t('issue.summary', 5), '5 条问题符合当前筛选条件')
 check('gate.passed', t('gate.passed'), '通过')
 check('status.falsePositive', t('status.falsePositive'), '误报')
 
@@ -131,8 +141,10 @@ if (missing.length) console.log(`        missing: ${missing.join(', ')}`)
 // backend/internal/analyzer/registry.go.
 const ANALYZERS = [
   'custom', 'metrics', 'wails',
-  'gofmt', 'go-vet', 'golangci', 'staticcheck', 'gosec', 'govulncheck',
-  'ruff', 'oxlint', 'tsc', 'biome', 'knip', 'osv-scanner', 'gitleaks', 'depcruise', 'jscpd',
+  'gofmt', 'go-vet', 'golangci', 'staticcheck', 'gosec', 'govulncheck', 'deadcode',
+  'ruff', 'ty', 'bandit',
+  'oxlint', 'tsc', 'biome', 'knip', 'osv-scanner', 'gitleaks', 'depcruise', 'jscpd',
+  'shellcheck', 'hadolint', 'actionlint', 'trivy',
   'clippy', 'rustfmt', 'cargo-audit',
   'pmd', 'spotbugs', 'roslynator', 'cppcheck', 'clang-tidy', 'phpstan',
 ]
@@ -140,6 +152,23 @@ const missingAnalyzers = ANALYZERS.filter((a) => !te(`analyzer.${a}.description`
 failures += missingAnalyzers.length ? 1 : 0
 console.log(`${missingAnalyzers.length === 0 ? 'ok  ' : 'FAIL'}  ${ANALYZERS.length} analyzer descriptions covered`)
 if (missingAnalyzers.length) console.log(`        missing: ${missingAnalyzers.join(', ')}`)
+
+const missingGuideKeys = []
+for (const [tool, spec] of Object.entries(TOOL_GUIDE_SPECS)) {
+  for (const method of spec.methods) {
+    const key = `system.toolHints.${tool}.${method.key}`
+    if (!te(key)) missingGuideKeys.push(key)
+  }
+  if (spec.hasNote) {
+    const noteKey = `system.toolHints.${tool}.note`
+    if (!te(noteKey)) missingGuideKeys.push(noteKey)
+  }
+}
+failures += missingGuideKeys.length ? 1 : 0
+console.log(
+  `${missingGuideKeys.length === 0 ? 'ok  ' : 'FAIL'}  ${Object.keys(TOOL_GUIDE_SPECS).length} tool install guides covered`,
+)
+if (missingGuideKeys.length) console.log(`        missing: ${missingGuideKeys.join(', ')}`)
 
 console.log('\n--- en/zh key parity ---')
 function flatten(obj, prefix = '') {

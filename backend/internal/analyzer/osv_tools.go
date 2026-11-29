@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,16 @@ func (a *OsvScannerAnalyzer) Requires() []string { return []string{"osv-scanner"
 
 func (a *OsvScannerAnalyzer) InstallHint() string {
 	return "https://github.com/google/osv-scanner/releases"
+}
+
+// osvPlatformBinaryName 返回 GitHub Releases 原始平台二进制基名（如 osv-scanner_windows_amd64）
+func osvPlatformBinaryName() string {
+	return "osv-scanner_" + runtime.GOOS + "_" + runtime.GOARCH
+}
+
+// ProbeCommands 同时兼容重命名后的 osv-scanner 与 GitHub Releases 原始平台文件名，免手动重命名
+func (a *OsvScannerAnalyzer) ProbeCommands() [][]string {
+	return [][]string{{"osv-scanner"}, {osvPlatformBinaryName()}}
 }
 
 // Options 暴露离线模式与传递依赖计分开关，与 cargo-audit 保持统一体验
@@ -188,7 +199,8 @@ func osvScannerArgs(offline bool) []string {
 }
 
 func (a *OsvScannerAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
-	bin, err := ResolveTool(actx, "osv-scanner", "osv-scanner.exe")
+	platformBin := osvPlatformBinaryName()
+	bin, err := ResolveTool(actx, "osv-scanner", "osv-scanner.exe", platformBin, platformBin+".exe")
 	if err != nil {
 		return nil, ErrToolUnavailable("osv-scanner")
 	}

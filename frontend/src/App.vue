@@ -94,8 +94,15 @@ watchEffect(() => {
   document.title = key ? `${t(key)} · Fizzra` : 'Fizzra'
 })
 
+// 系统页增删工具目录或点击「重新探测」后同步更新顶栏徽标，不必刷新整页
+function onSystemInfoUpdated(event: Event) {
+  const detail = (event as CustomEvent<SystemInfo>).detail
+  if (detail) info.value = detail
+}
+
 onMounted(async () => {
   window.addEventListener('scroll', onScroll, { passive: true })
+  window.addEventListener('fizzra:system-info', onSystemInfoUpdated)
   try {
     info.value = await systemApi.info()
   } catch (error) {
@@ -105,6 +112,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', onScroll)
+  window.removeEventListener('fizzra:system-info', onSystemInfoUpdated)
 })
 </script>
 

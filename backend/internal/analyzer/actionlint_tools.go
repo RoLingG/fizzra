@@ -29,9 +29,9 @@ func (a *ActionlintAnalyzer) Description() string {
 func (a *ActionlintAnalyzer) Category() string   { return "lint" }
 func (a *ActionlintAnalyzer) Requires() []string { return []string{"actionlint"} }
 
+// InstallHint 给出可直接复制的下载地址，go install 与分步说明在前端 toolHints 词条里
 func (a *ActionlintAnalyzer) InstallHint() string {
-	return "https://github.com/rhysd/actionlint/releases\n" +
-		"      go install github.com/rhysd/actionlint/cmd/actionlint@latest"
+	return "https://github.com/rhysd/actionlint/releases"
 }
 
 // actionlintFinding 对应 `actionlint -format '{{json .}}'` 输出数组中的一条记录

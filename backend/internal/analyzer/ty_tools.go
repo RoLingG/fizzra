@@ -29,9 +29,9 @@ func (a *TyAnalyzer) Description() string {
 func (a *TyAnalyzer) Category() string   { return "correctness" }
 func (a *TyAnalyzer) Requires() []string { return []string{"ty"} }
 
+// InstallHint 给出可直接复制的安装命令，GitHub Releases 渠道与分步说明在前端 toolHints 词条里
 func (a *TyAnalyzer) InstallHint() string {
-	return "pip install ty\n" +
-		"      https://github.com/astral-sh/ty/releases"
+	return "pip install ty"
 }
 
 // tyGitLabDiagnostic 对应 `ty check --output-format gitlab` 输出数组中的一条诊断

@@ -18,6 +18,7 @@ import { formatDuration, formatPercent, scoreClass, statusTagType } from '@/api/
 import { useFormat } from '@/composables/useFormat'
 import { restartReveal } from '@/directives/reveal'
 import { localizeAnalyzerSummary } from '@/locales/analyzerText'
+import { resolveToolInstallGuide, type ResolvedToolGuide } from '@/data/toolGuides'
 import CodeBlock from '@/components/CodeBlock.vue'
 import IssueTable from '@/components/IssueTable.vue'
 import SeverityBar from '@/components/SeverityBar.vue'
@@ -294,19 +295,14 @@ async function copyCommand(text: string) {
   }
 }
 
-// InstallHint 可能包含补充说明，只取首行即实际安装命令
-function firstCommandLine(hint: string | undefined): string {
-  if (!hint) return ''
-  return hint.split('\n')[0].trim()
-}
-
-// 按分析器名或缺失工具名查多渠道安装说明，缺失时返回空串不回显裸键名
-function preflightSteps(item: BlockedAnalyzer): string {
-  if (te(`system.toolHints.${item.name}`)) return t(`system.toolHints.${item.name}`)
-  for (const tool of item.missingTools ?? []) {
-    if (te(`system.toolHints.${tool}`)) return t(`system.toolHints.${tool}`)
-  }
-  return ''
+// 按缺失工具名或分析器名解析成对的「命令块 + 对应说明」与公共备注
+function preflightGuide(item: BlockedAnalyzer): ResolvedToolGuide {
+  return resolveToolInstallGuide(
+    [...(item.missingTools ?? []), item.name],
+    item.installHint,
+    t,
+    te,
+  )
 }
 
 // 先转义再替换反引号，顺序不能反
@@ -1178,14 +1174,32 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
               {{ item.missingTools.join(', ') }}
             </span>
           </div>
-          <div v-if="firstCommandLine(item.installHint)" class="pf-cmd">
-            <code class="mono">{{ firstCommandLine(item.installHint) }}</code>
-            <el-button size="small" text :icon="'CopyDocument'" @click="copyCommand(firstCommandLine(item.installHint))">
-              {{ t('common.copy') }}
-            </el-button>
+          <p v-if="preflightGuide(item).methods.length > 1" class="pf-mode-hint">
+            {{
+              preflightGuide(item).mode === 'additive'
+                ? t('system.installAdditive')
+                : t('system.installPickOne', { count: preflightGuide(item).methods.length })
+            }}
+          </p>
+          <div v-if="preflightGuide(item).methods.length" class="pf-methods">
+            <template v-for="(method, idx) in preflightGuide(item).methods" :key="idx">
+              <div v-if="idx > 0" class="pf-divider" role="separator">
+                <span>{{ preflightGuide(item).mode === 'additive' ? t('system.installOptionalAddOn') : t('system.installOr') }}</span>
+              </div>
+              <div class="pf-method">
+                <div class="pf-cmd">
+                  <code class="mono">{{ method.command }}</code>
+                  <el-button size="small" text :icon="'CopyDocument'" @click="copyCommand(method.command)">
+                    {{ t('common.copy') }}
+                  </el-button>
+                </div>
+                <!-- hint 已由 renderInlineCode 转义，只能经 v-html 渲染 -->
+                <p v-if="method.hint" class="pf-steps" v-html="renderInlineCode(method.hint)" />
+              </div>
+            </template>
           </div>
-          <!-- steps 已由 renderInlineCode 转义，只能经 v-html 渲染 -->
-          <p v-if="preflightSteps(item)" class="pf-steps" v-html="renderInlineCode(preflightSteps(item))" />
+          <!-- note 已由 renderInlineCode 转义，只能经 v-html 渲染 -->
+          <p v-if="preflightGuide(item).note" class="pf-note" v-html="renderInlineCode(preflightGuide(item).note)" />
         </div>
 
         <div class="pf-channels-tip">
@@ -1854,8 +1868,42 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
   border-radius: var(--r-xs);
 }
 
-.pf-cmd {
+.pf-mode-hint {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--text-soft);
+}
+
+.pf-methods {
   margin-top: var(--s-xs);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-xs);
+}
+
+.pf-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--s-xs);
+  margin: 2px 0;
+  font-size: 11px;
+  color: var(--text-soft);
+}
+
+.pf-divider::before,
+.pf-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.pf-method {
+  display: flex;
+  flex-direction: column;
+}
+
+.pf-cmd {
   display: flex;
   align-items: stretch;
   gap: var(--s-xs);
@@ -1884,15 +1932,27 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
 .pf-cmd code::-webkit-scrollbar-thumb { background: #8f8878; border-radius: 999px; }
 
 .pf-steps {
-  margin: var(--s-xs) 0 0;
+  margin: 5px 0 0;
   font: var(--t-body-sm);
   font-size: 12px;
-  line-height: 1.7;
+  line-height: 1.65;
   color: var(--text-muted);
   white-space: pre-line;
 }
 
-.pf-steps :deep(code) {
+.pf-note {
+  margin: var(--s-sm) 0 0;
+  padding-top: var(--s-xs);
+  border-top: 1px dashed var(--border);
+  font: var(--t-body-sm);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
+  white-space: pre-line;
+}
+
+.pf-steps :deep(code),
+.pf-note :deep(code) {
   font-family: var(--font-mono);
   font-size: 11.5px;
   padding: 1px 5px;
