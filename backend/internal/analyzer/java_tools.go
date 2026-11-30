@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 )
 
@@ -172,17 +171,6 @@ func pmdCommand(actx *Context) (pmdInvocation, error) {
 		return pmdInvocation{name: path}, nil
 	}
 	return pmdInvocation{}, ErrToolUnavailable("pmd")
-}
-
-// toolHome 返回环境变量指向的工具目录，没设时返回空串
-func toolHome(envVar string) string {
-	return strings.TrimSpace(os.Getenv(envVar))
-}
-
-// fileExists 报告路径是否是一个存在的普通文件
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && !info.IsDir()
 }
 
 // mapPmdSeverity 按规则类别定级
