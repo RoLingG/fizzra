@@ -10,11 +10,11 @@ import (
 
 // JavaScript 与 TypeScript 词法级重复代码分析，基于 jscpd
 //
-// 内置 metrics 分析器使用固定窗口行哈希来统计全项目重复率，对空格、换行与变量重命名敏感；
+// 内置 metrics 分析器使用固定窗口行哈希来统计全项目重复率，对空格、换行与变量重命名敏感。
 // jscpd 在词法 Token 层面识别克隆代码块，能更准确地捕获 JS/TS/JSX/TSX/Vue/CSS 中的复制粘贴。
 //
-// 输出陷阱：`jscpd --reporters json` 默认把报告写入 `./report/jscpd-report.json` 而不是 stdout。
-// 这里始终创建临时目录并通过 `--output` 指向它，读完后自动清理，绝不在被扫描仓库里留下垃圾目录。
+// `jscpd --reporters json` 默认把报告写入 `./report/jscpd-report.json` 而不是 stdout，
+// 这里始终创建临时目录并通过 `--output` 指向它，读完后自动清理，不在被扫描仓库里留下残留目录。
 
 // JscpdAnalyzer 运行 jscpd 检测 JS/TS/Vue/样式中的词法级代码克隆
 type JscpdAnalyzer struct{ javascriptOnly }

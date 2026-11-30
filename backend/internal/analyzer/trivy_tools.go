@@ -10,14 +10,14 @@ import (
 	"strings"
 )
 
-// 跨语言基础设施即代码（IaC）安全配置审计，基于 Aqua Trivy（config 模式）
+// 跨语言基础设施即代码（IaC）安全配置审计，基于 Aqua Trivy 的 config 模式
 //
-// 不实现 LanguageScoped，因此适用于全部语言仓库。
-// 刻意只启用 `trivy config`（IaC 误配检测：Dockerfile、Docker Compose、Kubernetes YAML、
-// Helm Chart、Terraform、Bicep 等）：
-//   - 使用 Trivy 内嵌 Rego 规则库，配合 --skip-check-update --skip-version-check --disable-telemetry
-//     可 100% 离线、零数据库下载直接运行；
-//   - 不重复 Trivy 的依赖漏洞（fs）或密钥（secret）扫描，与 osv-scanner / gitleaks 职责正交。
+// 不实现 LanguageScoped，适用于全部语言仓库。这里只启用 `trivy config` 检查
+// Dockerfile、Docker Compose、Kubernetes YAML、Helm Chart、Terraform 和 Bicep
+// 中的配置误配：
+//
+//   - 使用 Trivy 内嵌 Rego 规则库，配合 --skip-check-update、--skip-version-check 与 --disable-telemetry 可完全离线、零数据库下载运行
+//   - 不重复 Trivy 的依赖漏洞（fs）或密钥（secret）扫描，与 osv-scanner、gitleaks 职责正交
 
 // TrivyAnalyzer 运行 `trivy config` 检查 IaC 安全误配
 type TrivyAnalyzer struct{}
@@ -175,7 +175,7 @@ func hasIaCFiles(actx *Context, includeDockerfile bool) bool {
 			strings.HasPrefix(base, "compose.") && (ext == ".yml" || ext == ".yaml") {
 			return true
 		}
-		// 识别 Kubernetes YAML（排除 .github/workflows/，通过轻量文件头探测 apiVersion + kind）
+		// 识别 Kubernetes YAML，排除 .github/workflows/，通过文件头探测 apiVersion 与 kind
 		if (ext == ".yml" || ext == ".yaml") && !isGitHubWorkflowFile(fi.Rel) {
 			if looksLikeKubernetesManifest(fi.Abs) {
 				return true
@@ -185,7 +185,7 @@ func hasIaCFiles(actx *Context, includeDockerfile bool) bool {
 	return false
 }
 
-// looksLikeKubernetesManifest 读取文件前 4KB 判断是否为 Kubernetes 清单（同时含 apiVersion: 与 kind:）
+// looksLikeKubernetesManifest 读取文件前 4KB，同时含 apiVersion: 与 kind: 时视为 Kubernetes 清单
 func looksLikeKubernetesManifest(absPath string) bool {
 	if absPath == "" {
 		return false
@@ -216,7 +216,7 @@ func parseTrivyConfigReport(report trivyConfigReport, projectPath, analyzerName 
 			rel = filepath.ToSlash(strings.TrimSpace(res.Target))
 		}
 		for _, m := range res.Misconfigurations {
-			// 只上报未通过的规则（忽略 PASS / EXCEPTION）
+			// 只上报未通过的规则，忽略 PASS 与 EXCEPTION
 			status := strings.ToUpper(strings.TrimSpace(m.Status))
 			if status != "" && status != "FAIL" {
 				continue

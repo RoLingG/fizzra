@@ -11,8 +11,8 @@ import (
 
 // 跨语言 Shell 脚本静态分析，基于 ShellCheck
 //
-// 不实现 LanguageScoped，因此适用于全部语言仓库（构建脚本、发布脚本、CI 辅助脚本等）。
-// 仅在项目文件集中实际存在 .sh / .bash / .ksh 文件时才调用，否则直接返回 ErrNothingToCheck。
+// 不实现 LanguageScoped，适用于全部语言仓库（构建脚本、发布脚本、CI 辅助脚本等）
+// 仅在项目文件集中存在 .sh、.bash 或 .ksh 文件时才调用，否则返回 ErrNothingToCheck
 
 const shellcheckBatchSize = 50
 
@@ -81,7 +81,7 @@ func (a *ShellcheckAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 				return nil, err
 			}
 			var exit *ExitError
-			// ShellCheck 退出码 1 表示发现问题；2/3/4 为运行错误（若没有合法 JSON 则按失败处理）
+			// ShellCheck 退出码 1 表示发现问题，2、3、4 为运行错误，没有合法 JSON 时按失败处理
 			if !errors.As(err, &exit) || jsonPayload(out) == nil {
 				return nil, fmt.Errorf("shellcheck failed: %w", err)
 			}

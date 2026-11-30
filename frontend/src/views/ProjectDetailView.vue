@@ -295,7 +295,7 @@ async function copyCommand(text: string) {
   }
 }
 
-// 按缺失工具名或分析器名解析成对的「命令块 + 对应说明」与公共备注
+// 按缺失工具名或分析器名解析成对的安装命令、对应说明与公共备注
 function preflightGuide(item: BlockedAnalyzer): ResolvedToolGuide {
   return resolveToolInstallGuide(
     [...(item.missingTools ?? []), item.name],

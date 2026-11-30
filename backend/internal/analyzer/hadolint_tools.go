@@ -11,8 +11,8 @@ import (
 
 // 跨语言 Dockerfile 静态分析，基于 Hadolint
 //
-// 不实现 LanguageScoped，因此适用于全部语言仓库。
-// 仅在项目文件集中实际存在 Dockerfile* / *.dockerfile 文件时才运行，否则直接跳过。
+// 不实现 LanguageScoped，适用于全部语言仓库，仅在项目文件集中实际存在
+// Dockerfile* 或 *.dockerfile 时才运行，否则直接跳过。
 // Hadolint 内置了 ShellCheck 对 RUN 指令的检查，因此同时处理 DL* 与 SC* 两类规则链接。
 
 const hadolintBatchSize = 50

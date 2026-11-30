@@ -9,8 +9,8 @@ import (
 
 // Go 跨包不可达死代码分析，基于官方 golang.org/x/tools/cmd/deadcode
 //
-// 对应 JS/TS 侧的 knip：通过全程序 RTA（Rapid Type Analysis）调用图从 main 包入口出发，
-// 找出整个模块内从未被任何路径触达的函数（即使这些函数是导出的或被其他未用函数调用）。
+// 对应 JS/TS 侧的 knip，通过全程序 RTA（Rapid Type Analysis）调用图从 main 包入口出发，
+// 找出整个模块内从未被任何路径触达的函数，即使这些函数是导出的或仅被其他未用函数调用。
 // 纯库模块没有 main 入口时，deadcode 正常退出 0 且输出空数组，不会产生误报。
 
 // DeadcodeAnalyzer 运行 deadcode 检查 Go 不可达函数
@@ -128,7 +128,7 @@ func parseDeadcodeReport(pkgs []deadcodePackage, projectPath, analyzerName strin
 			if rel == "" {
 				rel = filepath.ToSlash(strings.TrimSpace(fn.Position.File))
 			}
-			// 跳过落在模块外（如标准库或模块缓存）的符号，避免误报第三方代码
+			// 跳过落在模块外（如标准库或模块 cache）的符号，避免误报第三方代码
 			if rel == "" || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
 				continue
 			}

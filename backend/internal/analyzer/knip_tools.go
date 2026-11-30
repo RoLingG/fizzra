@@ -11,11 +11,11 @@ import (
 // JavaScript 与 TypeScript 死代码与依赖卫生分析，基于 Knip
 //
 // oxlint 与 Biome 都是单文件级静态分析，无法判断一个文件、导出或 package.json 依赖
-// 在整个项目里究竟有没有被引用；Knip 构建全项目模块依赖图并内置 100+ 框架/构建工具
+// 在整个项目里有没有被引用。Knip 构建全项目模块依赖图并内置 100+ 框架与构建工具
 // 插件（Vite、Vue、React、Next、Vitest 等），零配置即可识别死文件、僵尸依赖与未声明依赖。
 //
-// 版本兼容：Knip v5 将未使用文件放在顶层 `files` 数组，v6 起统一移入 `issues[].files`。
-// 本分析器同时兼容两种 JSON 结构，避免用户升级 Knip 后静默漏报。
+// Knip v5 将未使用文件放在顶层 `files` 数组，v6 起统一移入 `issues[].files`。
+// 本分析器同时兼容两种 JSON 结构，避免升级 Knip 后静默漏报。
 
 // KnipAnalyzer 运行 knip 检查未使用的文件、依赖与导出
 type KnipAnalyzer struct{ javascriptOnly }
@@ -41,7 +41,7 @@ func (a *KnipAnalyzer) ProbeCommands() [][]string {
 	return [][]string{{"knip"}, {"npx", "--no-install", "knip"}}
 }
 
-// AvailableIn 报告给定项目能否运行 knip（全局 PATH 或项目 node_modules/.bin）
+// AvailableIn 报告给定项目能否运行 knip，检查全局 PATH 与项目 node_modules/.bin
 func (a *KnipAnalyzer) AvailableIn(projectPath string) bool {
 	return analyzerAvailableIn(projectPath, "knip")
 }
@@ -160,7 +160,7 @@ func (a *KnipAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	return parseKnipReport(report, actx, a.Name(), includeExports, includeTypes), nil
 }
 
-// parseKnipReport 将 Knip v5/v6 报告转换成统一 Issue 切片
+// parseKnipReport 将 Knip v5 与 v6 报告转换成统一 Issue 切片
 func parseKnipReport(report knipReport, actx *Context, analyzerName string, includeExports, includeTypes bool) []Issue {
 	var snippets *SnippetReader
 	if actx != nil && actx.Files != nil {
@@ -209,7 +209,7 @@ func parseKnipReport(report knipReport, actx *Context, analyzerName string, incl
 			addUnusedFile(target)
 		}
 
-		// 依赖相关：高信噪比，默认始终开启
+		// 依赖相关发现信噪比高，默认始终报告
 		for _, item := range entry.Dependencies {
 			issues = append(issues, knipItemIssue(analyzerName, "knip/unused-dependency", SeverityWarning,
 				fmt.Sprintf("unused dependency %q in %s", item.Name, file),

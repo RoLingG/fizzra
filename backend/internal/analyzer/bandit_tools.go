@@ -11,7 +11,7 @@ import (
 
 // Python 专项安全静态分析（SAST），基于 PyCQA Bandit
 //
-// 对应 Go 侧的 gosec：为 Python 安全问题提供完整 CWE 编号与置信度评级，
+// 对应 Go 侧的 gosec，为 Python 安全问题提供完整 CWE 编号与置信度评级，
 // 并补充 ruff S 规则未涵盖的检查（如绑定全网卡 B104、不安全 tarfile 解压 B202、
 // urllib URL 打开 B310、危险模块导入 B403-B415、paramiko 等）。
 // 与 ruff S 规则重叠的常见规则已在 registry.go 的 ruleFamilies 中做了跨分析器去重。
@@ -35,7 +35,7 @@ func (a *BanditAnalyzer) InstallHint() string {
 	return "pip install bandit"
 }
 
-// Options 暴露测试文件扫描开关（默认排除测试目录，避免 assert 与测试夹具凭据刷屏）
+// Options 暴露测试文件扫描开关，默认排除测试目录，避免 assert 与测试夹具凭据刷屏
 func (a *BanditAnalyzer) Options() []DescriptorOption {
 	return []DescriptorOption{
 		{
@@ -73,7 +73,7 @@ type banditResult struct {
 	} `json:"issue_cwe"`
 }
 
-// criticalBanditRules 标出远程代码执行、注入、反序列化等高危规则，与 ruff / gosec 保持同一评级标准
+// criticalBanditRules 标出远程代码执行、注入、反序列化等高危规则，与 ruff 和 gosec 保持同一评级标准
 var criticalBanditRules = map[string]bool{
 	"B102": true, // exec_used
 	"B201": true, // flask_debug_true
@@ -148,7 +148,7 @@ func (a *BanditAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		if inv.viaPyMod && isPythonModuleMissing(out, "bandit") {
 			return nil, ErrToolUnavailable("bandit")
 		}
-		// bandit 退出码 1 表示发现安全问题；若报告文件已产出则继续解析
+		// bandit 退出码 1 表示发现安全问题，报告文件已产出时继续解析
 		if _, ok := errors.AsType[*ExitError](runErr); !ok {
 			return nil, fmt.Errorf("bandit failed: %w", runErr)
 		}
@@ -251,7 +251,7 @@ func mapBanditSeverity(sev, ruleID string) string {
 }
 
 func banditAdvice(ruleID string, cweID int, confidence string) string {
-	// 复用 ruff 针对相同规则族（B* -> S*）的针对性建议
+	// 复用 ruff 针对相同规则族（B* 对应 S*）的建议
 	var parts []string
 	if strings.HasPrefix(ruleID, "B") {
 		if tip := adviceForRuff("S" + ruleID[1:]); tip != "" {

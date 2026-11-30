@@ -458,7 +458,7 @@ func validateScanFormat(format, output string) error {
 	}
 }
 
-// scanSession scan 与 ci 共用的准备阶段：解析参数、校验格式、跑一次扫描、读回问题
+// scanSession 保存 scan 与 ci 共用的准备阶段结果，涵盖参数解析、格式校验、执行扫描与读回问题
 //
 // 两个子命令的差别只在参数解析后追加的门禁判定与报告输出方式，
 // 前半段完全一致，抽出来免得改一处忘另一处

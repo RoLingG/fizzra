@@ -76,13 +76,13 @@ const analyzerOptionsPath = "scan.analyzerOptions"
 
 // knownAnalyzerOptionKeys 把每个分析器名映射到它接受的选项键
 //
-// 新增或修改分析器选项时，这张表可能需要要手工同步。
+// 新增或修改分析器选项时，这张表需要手工同步
 //
-// 从分析器那边复制过来而不是导入：internal/analyzer 是很大的包，而配置层是所有。
-// 东西都要加载的，为了回答「这个键合法吗」把它拖进来，会让配置依赖整个分析栈。
+// 这里没有直接导入 internal/analyzer，因为它是很大的包，而配置层是所有模块都会加载的基础包，
+// 为了校验键名把它拖进来会让配置层反向依赖整个分析栈。
 // 代价是分析器新增选项时要同步这张表，否则该选项在 YAML 里静默不可用。
 //
-// 两个要联网的分析器都列了 offline，与 scan.offline 的全局设置等价，配置与接口因此接受同一批键
+// 需要联网的分析器都列了 offline，与 scan.offline 的全局设置等价，配置与接口因此接受同一批键
 var knownAnalyzerOptionKeys = map[string][]string{
 	"ruff":        {"style", "docstrings", "annotations", "copyright", "naming", "pandas", "quotes", "todo"},
 	"bandit":      {"includeTests"},

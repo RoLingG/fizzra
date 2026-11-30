@@ -11,8 +11,8 @@ import (
 
 // 跨语言 GitHub Actions 工作流静态分析，基于 actionlint
 //
-// 不实现 LanguageScoped，因此适用于全部语言仓库。
-// 仅在仓库存在 .github/workflows/*.yml 或 *.yaml 时运行，否则返回 ErrNothingToCheck。
+// 不实现 LanguageScoped，适用于全部语言仓库
+// 仅在仓库存在 .github/workflows/*.yml 或 *.yaml 时运行，否则返回 ErrNothingToCheck
 
 // ActionlintAnalyzer 运行 actionlint 检查 GitHub Actions 工作流语法、表达式与安全隐患
 type ActionlintAnalyzer struct{}
@@ -69,7 +69,7 @@ func (a *ActionlintAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 			return nil, err
 		}
 		var exit *ExitError
-		// actionlint 退出码 1 表示发现工作流问题；2/3 为命令行或 IO 失败
+		// actionlint 退出码 1 表示发现工作流问题，2 或 3 为命令行或 IO 失败
 		if !errors.As(err, &exit) || jsonArrayPayload(out) == nil {
 			return nil, fmt.Errorf("actionlint failed: %w", err)
 		}

@@ -10,9 +10,9 @@ import (
 
 // Python 静态类型检查，基于 Astral ty
 //
-// ty 是 Ruff 同厂（Astral）推出的 Rust 单文件 Python 类型检查器，对应 JS/TS 侧的 tsc：
-// 零配置开箱即用，支持独立二进制（放进 tools/ 即可）以及 `pip install ty`。
-// 使用 `--output-format gitlab` 输出结构化 GitLab Code Quality JSON，包含规则码、位置、严重级别与描述。
+// ty 是 Astral 推出的 Rust 单文件 Python 类型检查器，对应 JS/TS 侧的 tsc，
+// 零配置开箱即用，既支持独立二进制（放进 tools/ 即可），也支持 `pip install ty`。
+// 调用时使用 `--output-format gitlab` 输出结构化 JSON，包含规则码、位置、严重级别与描述。
 
 // TyAnalyzer 运行 ty 对 Python 代码执行静态类型检查
 type TyAnalyzer struct{ pythonOnly }
@@ -65,7 +65,7 @@ type pythonToolInvocation struct {
 	viaPyMod bool
 }
 
-// pythonModuleCommandIn 优先通过 ResolveTool 找独立二进制，未找到时回退到 python -m <module>
+// pythonModuleCommandIn 优先通过 ResolveTool 找独立二进制，未找到时 fallback 到 python -m <module>
 func pythonModuleCommandIn(actx *Context, binName, module string) (pythonToolInvocation, error) {
 	if path, err := ResolveTool(actx, binName, binName+".exe"); err == nil {
 		return pythonToolInvocation{name: path}, nil
@@ -129,7 +129,7 @@ func (a *TyAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 			return nil, ErrToolUnavailable("ty")
 		}
 		var exit *ExitError
-		// ty 退出码 1 表示发现类型诊断；2/101 表示配置或内部错误
+		// ty 退出码 1 表示发现类型诊断，2 或 101 表示配置或内部错误
 		if !errors.As(err, &exit) || jsonArrayPayload(out) == nil {
 			return nil, fmt.Errorf("ty failed: %w", err)
 		}

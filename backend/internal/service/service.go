@@ -1149,8 +1149,8 @@ func (s *Service) SetAnalyzerOptions(ctx context.Context, analyzerName string, o
 
 // SetToolDirs 替换全局自定义工具目录并立即重新探测全部外部工具
 //
-// 每个非空目录必须存在且确实是目录，避免把拼错的路径静默保存后让用户疑惑为何没识别。
-// 会自动剥离 Windows「复制文件地址」自带的首尾引号，若误粘贴了单个可执行文件路径则自动取其所在目录。
+// 每个非空目录必须存在且确实是目录，避免把拼错的路径静默保存后导致无法识别
+// 自动剥离 Windows「复制文件地址」自带的首尾引号，误粘贴可执行文件路径时取其所在目录
 func (s *Service) SetToolDirs(ctx context.Context, dirs []string) ([]string, error) {
 	cleaned := make([]string, 0, len(dirs))
 	seen := make(map[string]bool, len(dirs))
@@ -1223,7 +1223,7 @@ type DirListing struct {
 
 // ListDirs 列出指定本机目录下的子目录，供系统页「浏览目录」弹窗选择工具目录
 //
-// 只读目录名、不读取任何文件内容；rawPath 为空时默认从服务端当前工作目录开始。
+// 只读目录名、不读取任何文件内容，rawPath 为空时默认从服务端当前工作目录开始
 func (s *Service) ListDirs(ctx context.Context, rawPath string) (*DirListing, error) {
 	target := cleanPathInput(rawPath)
 	if target == "" {
@@ -1322,7 +1322,7 @@ func systemRootDirs() []string {
 	return []string{"/"}
 }
 
-// cleanPathInput 清理用户粘贴的路径：去首尾空白、剥离配对引号（如 Windows「复制文件地址」）、展开 ~
+// cleanPathInput 清理用户粘贴的路径，去掉首尾空白与配对引号（如 Windows「复制文件地址」）并展开 ~
 func cleanPathInput(raw string) string {
 	s := strings.TrimSpace(raw)
 	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {

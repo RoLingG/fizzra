@@ -620,7 +620,7 @@ func (h *Handler) setAnalyzerOptions(c *gin.Context) {
 
 // setToolDirs 处理 PUT /api/v1/system/tool-dirs
 //
-// 接收完整目录列表，替换配置并立即重探全部外部工具，返回刷新后的 SystemInfo。
+// 接收完整目录列表，替换配置并立即重探全部外部工具，返回刷新后的 SystemInfo
 func (h *Handler) setToolDirs(c *gin.Context) {
 	var body struct {
 		ToolDirs []string `json:"toolDirs"`

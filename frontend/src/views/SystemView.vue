@@ -134,7 +134,7 @@ function formatToolDirError(error: unknown): string {
   return t('errors.invalidInput')
 }
 
-// 添加一个自定义工具目录并立即触发服务端重探；校验失败时在输入框下方给出具体路径原因
+// 添加自定义工具目录并立即触发服务端重探，校验失败时在输入框下方给出具体路径原因
 async function submitToolDir(raw: string): Promise<boolean> {
   const dir = raw.trim()
   if (!dir || savingToolDirs.value) return false

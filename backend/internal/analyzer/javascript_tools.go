@@ -58,8 +58,8 @@ func (a *OxlintAnalyzer) AvailableIn(projectPath string) bool {
 
 // oxlintOptionGroup 把面板里的布尔开关映射到 oxlint 的规则类或内置插件参数
 //
-// oxlint 默认只跑 correctness 分类，加上 --vue-plugin；其余高价值分类与插件作为
-// 可选开关暴露，避免在不含对应框架或偏严格口径的仓库里制造噪音。
+// oxlint 默认只跑 correctness 分类并启用 --vue-plugin，其余高价值分类与插件作为
+// 可选开关暴露，避免在不含对应框架或偏严格口径的仓库里制造噪音
 type oxlintOptionGroup struct {
 	key         string
 	defaultOn   bool

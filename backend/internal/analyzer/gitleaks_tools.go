@@ -8,12 +8,13 @@ import (
 	"strings"
 )
 
-// 跨语言硬编码凭据与密钥扫描，基于 Gitleaks（v8）
+// 跨语言硬编码凭据与密钥扫描，基于 Gitleaks v8
 //
-// 不实现 LanguageScoped，因此适用于全部语言（包括 JS/TS、Python、Rust、Go、Java 等）。
+// 不实现 LanguageScoped，适用于全部语言（包括 JS/TS、Python、Rust、Go、Java 等）。
 // 使用 `gitleaks dir` 扫描工作目录而不是 git 历史：
-//   - 与 Fizzra「审查当前源码快照」的定位一致，不依赖 .git 目录也能在压缩包/CI 检出里运行；
-//   - 默认启用 `--redact`，防止把真实 API Key、私钥或 Token 明文写入 SQLite 或导出进 CI 报告。
+//
+//   - 与 Fizzra 审查当前源码快照的定位一致，不依赖 .git 目录也能在压缩包或 CI 检出里运行
+//   - 默认启用 `--redact`，防止把真实 API Key、私钥或 Token 明文写入 SQLite 或导出进 CI 报告
 
 // GitleaksAnalyzer 运行 gitleaks 扫描工作区中的硬编码凭据与密钥
 type GitleaksAnalyzer struct{}
@@ -34,7 +35,7 @@ func (a *GitleaksAnalyzer) InstallHint() string {
 	return "https://github.com/gitleaks/gitleaks/releases"
 }
 
-// Options 暴露脱敏开关（默认开启，避免把真实密钥存进数据库或报告）
+// Options 暴露脱敏开关，默认开启，避免把真实密钥存进数据库或报告
 func (a *GitleaksAnalyzer) Options() []DescriptorOption {
 	return []DescriptorOption{
 		{

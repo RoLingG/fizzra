@@ -17,10 +17,10 @@ const (
 	settingKeyAnalyzerOptions = "scan.analyzer_options"
 )
 
-// LoadPersistedSettings 从 SQLite 的 settings 表恢复用户在系统页保存过的运行配置，
-// 覆盖内存中的 cfg.Scan 对应字段，使自定义工具目录、离线模式与分析器选项跨重启保留。
+// LoadPersistedSettings 从 SQLite 的 settings 表恢复系统页保存的运行配置
 //
-// 仅在数据库里确实存在对应键时才覆盖；尚未保存过时保持 fizzra.yaml / 默认值不变。
+// 覆盖内存中的 cfg.Scan 对应字段，使自定义工具目录、离线模式与分析器选项跨重启保留
+// 仅在数据库里确实存在对应键时才覆盖，尚未保存过时保持 fizzra.yaml 与默认值不变
 func LoadPersistedSettings(data store.Data, cfg *config.Config, log *slog.Logger) {
 	if data == nil || cfg == nil {
 		return

@@ -188,9 +188,8 @@ if (onlyEn.length) console.log(`        only in en: ${onlyEn.slice(0, 10).join('
 if (onlyZh.length) console.log(`        only in zh: ${onlyZh.slice(0, 10).join(', ')}`)
 
 console.log('\n--- message syntax compilation (all keys) ---')
-// Compile every single key in both catalogues so an unescaped vue-i18n token
-// such as `@` (linked message syntax) or a stray `{` / `|` is caught here
-// instead of throwing SyntaxError at runtime.
+// 编译双语词条里的每一个键，提前拦住未转义的 vue-i18n 语法字符（如链接消息语法 @
+// 或孤立的 {、|），避免线上渲染时才抛出 SyntaxError
 const syntaxErrors = []
 for (const locale of ['en', 'zh']) {
   i18n.global.locale.value = locale

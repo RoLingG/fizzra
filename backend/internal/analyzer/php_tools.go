@@ -32,7 +32,7 @@ func (a *PhpstanAnalyzer) Category() string { return "bugrisk" }
 // 探测不走这里，ProbeCommands 覆盖 PHAR 的两种执行形式
 func (a *PhpstanAnalyzer) Requires() []string { return []string{"phpstan"} }
 
-// InstallHint 给 PHAR 下载地址，因为 composer 全局目录常常不在 PATH 上；分步说明在前端 toolHints 词条里
+// InstallHint 给 PHAR 下载地址，因为 composer 全局目录常常不在 PATH 上，分步说明在前端 toolHints 词条里
 func (a *PhpstanAnalyzer) InstallHint() string {
 	return "https://github.com/phpstan/phpstan/releases"
 }

@@ -13,9 +13,9 @@ import (
 //
 // 即使在 `--no-config` 零配置模式下，depcruise 仍会完整计算每个模块的 `circular`、
 // `cycle` 链路和 `orphan` 状态。相比依赖项目自带规则配置，这种方式可以在任意 JS/TS
-// 仓库上开箱捕获循环导入问题（防止 TDZ 初始化异常与 Tree-shaking 失效）。
+// 仓库上开箱捕获循环导入问题，防止 TDZ 初始化异常与 Tree-shaking 失效。
 //
-// 版本兼容：depcruise v16 之前 `cycle` 是 `[]string`，v16+ 变为 `[]{name, dependencyTypes}`；
+// depcruise v16 之前 `cycle` 是 `[]string`，v16+ 变为 `[]{name, dependencyTypes}`。
 // 本文件通过自定义 UnmarshalJSON 同时兼容两种格式，并对环路做规范化去重（A→B→A 只报一条）。
 
 // DepcruiseAnalyzer 运行 depcruise 检查模块循环依赖与孤儿模块
@@ -131,7 +131,7 @@ func depcruiseArgs(base []string, hasTSConfig bool, targets []string) []string {
 	return append(args, targets...)
 }
 
-// depcruiseTargets 选择要扫描的源码目录；优先常见源码根目录，避免扫到仓库根下杂项脚本
+// depcruiseTargets 选择要扫描的源码目录，优先常见源码根目录，避免扫到仓库根下的杂项脚本
 func depcruiseTargets(actx *Context) []string {
 	if actx == nil || actx.Files == nil {
 		return []string{"."}

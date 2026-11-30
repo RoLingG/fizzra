@@ -14,14 +14,14 @@ import (
 	"github.com/rolingg/fizzra/backend/internal/model"
 )
 
-// 多语言依赖漏洞分析，基于 Google OSV-Scanner（v2）
+// 多语言依赖漏洞分析，基于 Google OSV-Scanner v2
 //
-// 它是 govulncheck（Go）和 cargo-audit（Rust）在其他主流生态的对应物：
-// 单文件二进制、原生通吃 JS/TS（npm/pnpm/yarn/bun）、Python（requirements/poetry/pipenv/pdm/uv）、
-// Java（Maven/Gradle）、PHP（Composer）与 C#（NuGet）锁文件及清单。
+// 对应 Go 侧的 govulncheck 与 Rust 侧的 cargo-audit，以单文件二进制原生支持
+// JS/TS（npm、pnpm、yarn、bun）、Python（requirements、poetry、pipenv、pdm、uv）、
+// Java（Maven、Gradle）、PHP（Composer）与 C#（NuGet）锁文件及清单。
 //
-// 职责划分：刻意跳过 Go 与 crates.io 结果，避免在混合语言仓库里与 govulncheck、cargo-audit 重复报告。
-// 依赖来源归类：对 npm 与 Packagist 读取同级 package.json / composer.json，把依赖区分为直接依赖
+// Go 与 crates.io 结果会被刻意跳过，避免在混合语言仓库里与 govulncheck、cargo-audit 重复报告。
+// 对 npm 与 Packagist 会读取同级 package.json 或 composer.json，把依赖区分为直接依赖
 // （OriginDirect）与传递依赖（OriginTransitive），与 cargo-audit 保持一致的评分和展示口径。
 
 // OsvScannerAnalyzer 运行 osv-scanner 扫描多语言锁文件与依赖清单中的已知漏洞
@@ -53,7 +53,7 @@ func (a *OsvScannerAnalyzer) InstallHint() string {
 	return "https://github.com/google/osv-scanner/releases"
 }
 
-// osvPlatformBinaryName 返回 GitHub Releases 原始平台二进制基名（如 osv-scanner_windows_amd64）
+// osvPlatformBinaryName 返回 GitHub Releases 原始平台二进制基名，如 osv-scanner_windows_amd64
 func osvPlatformBinaryName() string {
 	return "osv-scanner_" + runtime.GOOS + "_" + runtime.GOARCH
 }
@@ -84,28 +84,28 @@ func (a *OsvScannerAnalyzer) Options() []DescriptorOption {
 
 // osvLockfileNames 列出 OSV-Scanner 覆盖的 JS/TS、Python、Java、PHP、C# 锁文件与依赖清单名
 var osvLockfileNames = []string{
-	// JS / TS (npm / pnpm / yarn / bun)
+	// JS 与 TS（npm、pnpm、yarn、bun）
 	"package-lock.json",
 	"pnpm-lock.yaml",
 	"yarn.lock",
 	"bun.lock",
 	"bun.lockb",
 	"npm-shrinkwrap.json",
-	// Python (PyPI)
+	// Python（PyPI）
 	"requirements.txt",
 	"poetry.lock",
 	"pipfile.lock",
 	"pdm.lock",
 	"uv.lock",
 	"pylock.toml",
-	// Java (Maven / Gradle)
+	// Java（Maven、Gradle）
 	"pom.xml",
 	"gradle.lockfile",
 	"buildscript-gradle.lockfile",
 	"verification-metadata.xml",
-	// PHP (Packagist)
+	// PHP（Packagist）
 	"composer.lock",
-	// C# (NuGet)
+	// C#（NuGet）
 	"packages.lock.json",
 	"packages.config",
 }
@@ -119,12 +119,12 @@ func isOSVLockfileName(base string) bool {
 	if slices.Contains(osvLockfileNames, lower) {
 		return true
 	}
-	// Python 常见的分环境依赖文件（requirements-dev.txt、requirements_prod.txt 等）
+	// Python 常见的分环境依赖文件，如 requirements-dev.txt、requirements_prod.txt
 	if (strings.HasPrefix(lower, "requirements") && strings.HasSuffix(lower, ".txt")) ||
 		strings.HasSuffix(lower, "-requirements.txt") {
 		return true
 	}
-	// .NET 构建产物依赖图（*.deps.json）
+	// .NET 构建产物依赖图 *.deps.json
 	if strings.HasSuffix(lower, ".deps.json") {
 		return true
 	}
@@ -219,7 +219,7 @@ func (a *OsvScannerAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 		}
 		var exit *ExitError
 		if errors.As(err, &exit) {
-			// OSV-Scanner v2 约定：1 表示发现漏洞，128 表示未找到任何可扫描包
+			// OSV-Scanner v2 用退出码 1 表示发现漏洞，128 表示未找到任何可扫描包
 			if exit.Code == 128 && jsonPayload(out) == nil {
 				return nil, ErrNothingToCheck("osv-scanner found no lockfiles or packages to scan")
 			}
@@ -258,9 +258,9 @@ func hasOSVLockfile(actx *Context) bool {
 
 // parseOSVReport 把 OSV-Scanner JSON 报告转换为 Issue 列表
 //
-// 优先按 groups[] 聚合，因为同一条漏洞常同时存在 GHSA-* 与 CVE-* 两条记录；
+// 优先按 groups[] 聚合，因为同一条漏洞常同时存在 GHSA-* 与 CVE-* 两条记录，
 // 若报告未附带 groups[]（兼容精简或旧版输出），则退回遍历 vulnerabilities[]。
-// Go（go.mod）与 Rust（Cargo.lock）由 govulncheck / cargo-audit 专责扫描，此处自动跳过。
+// Go（go.mod）与 Rust（Cargo.lock）由 govulncheck 和 cargo-audit 专责扫描，此处自动跳过。
 func parseOSVReport(report osvReport, projectPath, analyzerName string) []Issue {
 	var issues []Issue
 	npmDirectCache := map[string]map[string]bool{}
@@ -304,7 +304,7 @@ func parseOSVReport(report osvReport, projectPath, analyzerName string) []Issue 
 	return issues
 }
 
-// isSkippedOSVEcosystem 跳过已有专属漏洞分析器的生态（Go -> govulncheck、Rust -> cargo-audit）
+// isSkippedOSVEcosystem 跳过已有专属漏洞分析器的生态，Go 由 govulncheck 负责，Rust 由 cargo-audit 负责
 func isSkippedOSVEcosystem(eco string) bool {
 	switch strings.ToLower(strings.TrimSpace(eco)) {
 	case "go", "crates.io":
@@ -560,7 +560,7 @@ func loadDirectNPMDeps(projectPath, sourceRel string, cache map[string]map[strin
 	return deps
 }
 
-// loadDirectComposerDeps 读取 composer.lock 同级目录的 composer.json，提取直接依赖名（小写化）
+// loadDirectComposerDeps 读取 composer.lock 同级目录的 composer.json，提取小写化后的直接依赖名
 func loadDirectComposerDeps(projectPath, sourceRel string, cache map[string]map[string]bool) map[string]bool {
 	if projectPath == "" {
 		return nil
