@@ -132,6 +132,15 @@ func rulesFiles(actx *Context) []FileInfo {
 		return actx.Files.WithExt(".rs")
 	case modelLanguageJavaScript:
 		return actx.Files.WithExt(".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
+	case modelLanguageJava:
+		return actx.Files.WithExt(".java")
+	case modelLanguageCSharp:
+		return actx.Files.WithExt(".cs")
+	case modelLanguageCpp:
+		// 不含头文件：真实项目里 .h 大量是纯声明，扫进来只会稀释规则命中
+		return actx.Files.WithExt(".cc", ".cpp", ".cxx")
+	case modelLanguagePHP:
+		return actx.Files.WithExt(".php")
 	default:
 		return actx.Files.GoFiles()
 	}

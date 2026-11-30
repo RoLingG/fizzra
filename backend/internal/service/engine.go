@@ -247,8 +247,12 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		return runErr
 	}
 
+	// 整次运行只取一次配置快照，中途用户在系统页改设置时，
+	// 这次扫描仍用开头那份，执行与打分不会出现两套口径
+	scan := e.Cfg.ScanSnapshot()
+
 	// 整次运行的预算，卡住的外部工具不能长期占用 worker
-	runCtx, cancel := context.WithTimeout(ctx, e.Cfg.Scan.Timeout)
+	runCtx, cancel := context.WithTimeout(ctx, scan.Timeout)
 	defer cancel()
 
 	e.setProgress(analysisID, project.ID, 5, "preparing sources")
@@ -265,7 +269,7 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	}
 	log.Info("project indexed", "files", len(fileSet.All()))
 
-	runner := analyzer.NewExecRunner(e.Log, e.Cfg.Scan.PerToolTimeout)
+	runner := analyzer.NewExecRunner(e.Log, scan.PerToolTimeout)
 
 	// 规则引擎必须适配本项目的语言，否则文档字符串里的匹配和循环作用域都会算错
 	engine, err := e.ruleEngineForLanguage(project.Language)
@@ -281,12 +285,12 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		ProjectLanguage: project.Language,
 		Root:            e.Cfg.Workspace.Root,
 		Log:             log,
-		ToolTimeout:     e.Cfg.Scan.PerToolTimeout,
+		ToolTimeout:     scan.PerToolTimeout,
 		Runner:          runner,
 		Files:           fileSet,
-		Offline:         e.Cfg.Scan.Offline,
+		Offline:         scan.Offline,
 		Options: func(analyzerName, key string) (string, bool) {
-			opts, ok := e.Cfg.Scan.AnalyzerOptions[analyzerName]
+			opts, ok := scan.AnalyzerOptions[analyzerName]
 			if !ok {
 				return "", false
 			}
@@ -298,7 +302,7 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		actx.Rules = ruleAdapter{inner: engine}
 	}
 
-	analyzers, excluded, err := e.resolveAnalyzers(analysis, project.Language)
+	analyzers, excluded, err := e.resolveAnalyzers(scan, analysis, project.Language)
 	if err != nil {
 		// 记下为什么什么都没跑。只返回错误会把分析标为失败却丢掉细节，而没有原因的
 		// 失败与崩溃无法区分。读者需要知道分析器存在，只是都不适用于这门语言
@@ -317,7 +321,7 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		return finish(analysis, err)
 	}
 
-	results, metrics := e.runAnalyzers(actx, analyzers, analysisID, project.ID)
+	results, metrics := e.runAnalyzers(actx, scan, analyzers, analysisID, project.ID)
 
 	// 取消或超时后不再往下走。分析器把 ctx 错误记在自己身上，但那只是
 	// 「这个分析器失败了」，整次运行还得自己认领，否则取消会被记成成功
@@ -340,7 +344,7 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	}
 
 	// 非正的上限表示不限制，Engine 也可能被直接构造而不经过 config.Load
-	maxIssues := e.Cfg.Scan.MaxIssues
+	maxIssues := scan.MaxIssues
 	truncated := maxIssues > 0 && len(merged) > maxIssues
 	if truncated {
 		merged = merged[:maxIssues]
@@ -356,28 +360,12 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 
 	e.setProgress(analysisID, project.ID, 92, "scoring")
 
-	// 传递依赖的发现默认不计入评分
-	//
-	// 它们会照常报出，但项目无法直接升级它们，计入评分会让分数随上游发版节奏波动，
-	// 而不是反映被度量代码的质量。需要更严格口径的项目可以打开
-	// 对应分析器的 scoredTransitive（如 cargo-audit、osv-scanner）
-	scoredIssues := make([]model.Issue, 0, len(records))
-	strictCache := map[string]bool{}
-	for _, issue := range records {
-		if issue.Origin == model.OriginTransitive {
-			strict, cached := strictCache[issue.Analyzer]
-			if !cached {
-				if flag, err := e.Cfg.AnalyzerFlag(issue.Analyzer, "scoredTransitive", false); err == nil {
-					strict = flag
-				}
-				strictCache[issue.Analyzer] = strict
-			}
-			if !strict {
-				continue
-			}
-		}
-		scoredIssues = append(scoredIssues, issue)
-	}
+	// 传递依赖的发现默认不计入评分，是否放行由各分析器的 scoredTransitive 决定。
+	// 命令行走的是同一个函数，两条路径因此给出同一个分数
+	scoredIssues := quality.ScoredIssues(records, func(name string) bool {
+		flag, err := scan.ScanFlag(name, "scoredTransitive", false)
+		return err == nil && flag
+	})
 
 	scoreInput := quality.Input{
 		Issues:  scoredIssues,
@@ -540,8 +528,8 @@ func failureDetail(err error) string {
 // runAnalyzers 按配置的并发度并行执行分析器，返回各自的结果和指标快照
 //
 // 指标分析器通过访问器暴露输出而不是产出问题，所以在它跑完的那次调用里顺手取走
-func (e *Engine) runAnalyzers(actx *analyzer.Context, analyzers []analyzer.Analyzer, analysisID, projectID string) ([]analyzer.AnalysisResult, model.Metrics) {
-	concurrency := max(e.Cfg.Scan.Concurrency, 1)
+func (e *Engine) runAnalyzers(actx *analyzer.Context, scan config.ScanConfig, analyzers []analyzer.Analyzer, analysisID, projectID string) ([]analyzer.AnalysisResult, model.Metrics) {
+	concurrency := max(scan.Concurrency, 1)
 
 	sem := make(chan struct{}, concurrency)
 	results := make([]analyzer.AnalysisResult, len(analyzers))
@@ -734,10 +722,10 @@ func (e *Engine) prepareSources(ctx context.Context, project *model.Project, log
 //
 // 第二个返回值是因语言不符被丢弃的名字及原因。它们不会进入 results，跳过统计因此
 // 看不到，若不带出去，被请求却被丢弃的分析器与从未被请求的无法区分
-func (e *Engine) resolveAnalyzers(analysis *model.Analysis, lang string) ([]analyzer.Analyzer, []analyzer.AnalysisResult, error) {
+func (e *Engine) resolveAnalyzers(scan config.ScanConfig, analysis *model.Analysis, lang string) ([]analyzer.Analyzer, []analyzer.AnalysisResult, error) {
 	names := []string(analysis.Analyzers)
 	if len(names) == 0 {
-		names = e.Cfg.Scan.EnabledAnalyzers
+		names = scan.EnabledAnalyzers
 	}
 	analyzers, err := e.Registry.NewForLanguage(names, lang)
 	if err != nil {

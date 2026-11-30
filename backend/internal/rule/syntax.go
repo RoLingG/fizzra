@@ -83,6 +83,12 @@ func syntaxFor(language string) Syntax {
 		return javascriptSyntax{}
 	case "php":
 		return phpSyntax{}
+	case "java":
+		return javaSyntax{}
+	case "csharp":
+		return csharpSyntax{}
+	case "cpp":
+		return cppSyntax{}
 	default:
 		return goSyntax{}
 	}
@@ -245,3 +251,90 @@ func (phpSyntax) StringDelims() []StringDelim {
 func (phpSyntax) ScopeKind() ScopeKind { return ScopeBraces }
 
 func (phpSyntax) LoopKeywords() []string { return []string{"for", "foreach", "while", "do"} }
+
+type javaSyntax struct{}
+
+func (javaSyntax) Name() string { return "java" }
+
+func (javaSyntax) Comment() CommentSyntax {
+	return CommentSyntax{
+		Line:       []string{"//"},
+		BlockOpen:  "/*",
+		BlockClose: "*/",
+	}
+}
+
+// StringDelims 返回 Java 的字符串定界形式
+//
+// 文本块 """ 排在普通引号之前：否则开头三个引号会被读成「空串 + 字符串开始」，
+// 之后的状态与真实代码相反
+func (javaSyntax) StringDelims() []StringDelim {
+	return []StringDelim{
+		{Open: `"""`, Close: `"""`, Raw: true},
+		{Open: `"`, Close: `"`, Escape: '\\'},
+		{Open: `'`, Close: `'`, Escape: '\\'},
+	}
+}
+
+func (javaSyntax) ScopeKind() ScopeKind { return ScopeBraces }
+
+func (javaSyntax) LoopKeywords() []string { return []string{"for", "while", "do"} }
+
+type csharpSyntax struct{}
+
+func (csharpSyntax) Name() string { return "csharp" }
+
+func (csharpSyntax) Comment() CommentSyntax {
+	return CommentSyntax{
+		Line:       []string{"//"},
+		BlockOpen:  "/*",
+		BlockClose: "*/",
+	}
+}
+
+// StringDelims 返回 C# 的字符串定界形式
+//
+// 原始字符串和逐字字符串排在普通引号之前，理由同 Java 的文本块。逐字字符串里的
+// "" 表示一个引号字面量，严格的写法要求识别这个转义，但标成 Raw 已经够用：第二个
+// 引号会结束状态、第三个重新开始，中间不会把代码当字符串读
+func (csharpSyntax) StringDelims() []StringDelim {
+	return []StringDelim{
+		{Open: `"""`, Close: `"""`, Raw: true},
+		{Open: `@"`, Close: `"`, Raw: true},
+		{Open: `"`, Close: `"`, Escape: '\\'},
+		{Open: `'`, Close: `'`, Escape: '\\'},
+	}
+}
+
+func (csharpSyntax) ScopeKind() ScopeKind { return ScopeBraces }
+
+func (csharpSyntax) LoopKeywords() []string { return []string{"for", "foreach", "while", "do"} }
+
+type cppSyntax struct{}
+
+func (cppSyntax) Name() string { return "cpp" }
+
+func (cppSyntax) Comment() CommentSyntax {
+	return CommentSyntax{
+		Line:       []string{"//"},
+		BlockOpen:  "/*",
+		BlockClose: "*/",
+	}
+}
+
+// StringDelims 返回 C++ 的字符串定界形式
+//
+// 原始字符串 R"delim(...)delim" 支持自定义分隔符，StringDelim 的单行配对模型
+// 表达不了。这里只认最常见的 R"(...)"，它覆盖绝大多数用法；带自定义分隔符的
+// 会退化成普通字符串，被当成转义字符串处理，不会吞掉后续代码
+func (cppSyntax) StringDelims() []StringDelim {
+	return []StringDelim{
+		{Open: `R"(`, Close: `)"`, Raw: true},
+		{Open: `"`, Close: `"`, Escape: '\\'},
+		{Open: `'`, Close: `'`, Escape: '\\'},
+	}
+}
+
+func (cppSyntax) ScopeKind() ScopeKind { return ScopeBraces }
+
+func (cppSyntax) LoopKeywords() []string { return []string{"for", "while", "do"} }

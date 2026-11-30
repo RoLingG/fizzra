@@ -65,6 +65,34 @@ type Input struct {
 	Loc int
 }
 
+// ScoredIssues 挑出真正计入评分的发现
+//
+// 传递依赖的漏洞默认排除：项目无法直接升级它们，计入评分会让分数随上游发版
+// 节奏波动，而不是反映被度量代码的质量。分析器开了 scoredTransitive 时，
+// 它的传递依赖发现照常计分。
+//
+// 引擎与命令行都走这里，同一仓库的两条路径因此得到同一个分数
+func ScoredIssues(issues []model.Issue, strict func(analyzerName string) bool) []model.Issue {
+	out := make([]model.Issue, 0, len(issues))
+	cache := map[string]bool{}
+	for _, issue := range issues {
+		if issue.Origin == model.OriginTransitive {
+			on, cached := cache[issue.Analyzer]
+			if !cached {
+				if strict != nil {
+					on = strict(issue.Analyzer)
+				}
+				cache[issue.Analyzer] = on
+			}
+			if !on {
+				continue
+			}
+		}
+		out = append(out, issue)
+	}
+	return out
+}
+
 // Dimension 评分的一个组成部分
 type Dimension struct {
 	Name   string  `json:"name"`

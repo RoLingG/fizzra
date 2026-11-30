@@ -2,11 +2,14 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -31,6 +34,12 @@ type Config struct {
 	Source string `yaml:"-"`
 	// warnings 保存被修正而非致命的问题
 	warnings []Warning `yaml:"-"`
+
+	// mu 保护 Scan 中的运行时可变字段（Offline、AnalyzerOptions、ToolDirs）
+	//
+	// 系统页会改写它们，后台扫描同时在读。Scan 保持导出是为了让 YAML 解析与反射校验
+	// 不必另建 DTO，因此约定：改写一律走 Set* 方法与 ScanSnapshot，不能直接赋值
+	mu sync.RWMutex `yaml:"-"`
 }
 
 type ServerConfig struct {
@@ -91,18 +100,99 @@ type ScanConfig struct {
 	ToolDirs []string `yaml:"toolDirs"`
 }
 
+// ScanSnapshot 返回 Scan 的一份深拷贝
+//
+// 一次扫描只在开头取一次，整次运行（含分析器读选项、结尾打分）都用这份副本，
+// 中途用户改设置不会让同一次扫描前后用上两份不同的配置
+func (c *Config) ScanSnapshot() ScanConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Scan.clone()
+}
+
+// clone 复制 ScanConfig，把 map 与 slice 也复制一份
+//
+// 只复制结构体不够：AnalyzerOptions 是两级 map，直接赋值两边共享同一份底层数组，
+// 写端改了就污染了读端的快照
+func (s ScanConfig) clone() ScanConfig {
+	out := s
+	out.EnabledAnalyzers = slices.Clone(s.EnabledAnalyzers)
+	out.ToolDirs = slices.Clone(s.ToolDirs)
+	if s.AnalyzerOptions != nil {
+		out.AnalyzerOptions = make(map[string]map[string]string, len(s.AnalyzerOptions))
+		for name, opts := range s.AnalyzerOptions {
+			inner := make(map[string]string, len(opts))
+			maps.Copy(inner, opts)
+			out.AnalyzerOptions[name] = inner
+		}
+	}
+	return out
+}
+
+// SetOffline 改写离线开关
+func (c *Config) SetOffline(offline bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Scan.Offline = offline
+}
+
+// SetAnalyzerOptions 用给定映射替换某个分析器的选项，传空表示回到默认
+func (c *Config) SetAnalyzerOptions(analyzerName string, options map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.Scan.AnalyzerOptions == nil {
+		c.Scan.AnalyzerOptions = map[string]map[string]string{}
+	}
+	if len(options) == 0 {
+		delete(c.Scan.AnalyzerOptions, analyzerName)
+		return
+	}
+	inner := make(map[string]string, len(options))
+	maps.Copy(inner, options)
+	c.Scan.AnalyzerOptions[analyzerName] = inner
+}
+
+// ReplaceAnalyzerOptions 整表替换分析器选项，供从 SQLite 恢复时使用
+func (c *Config) ReplaceAnalyzerOptions(options map[string]map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	next := make(map[string]map[string]string, len(options))
+	for name, opts := range options {
+		inner := make(map[string]string, len(opts))
+		maps.Copy(inner, opts)
+		next[name] = inner
+	}
+	c.Scan.AnalyzerOptions = next
+}
+
+// SetToolDirs 替换自定义工具目录列表
+func (c *Config) SetToolDirs(dirs []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Scan.ToolDirs = slices.Clone(dirs)
+}
+
 // AnalyzerOption 返回某个逐分析器设置，未设置时返回 fallback
 //
 // 查找顺序是分析器自己的选项，然后是全局 Offline 标志，那是唯一有全局等价物的键。
 // 把回退逻辑放在这里而不是每个调用点，「离线」这个含义在整个工具里就只有一种
 func (c *Config) AnalyzerOption(analyzerName, key, fallback string) string {
-	if opts, ok := c.Scan.AnalyzerOptions[analyzerName]; ok {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Scan.analyzerOption(analyzerName, key, fallback)
+}
+
+// analyzerOption 是不加锁的实现，供已经持有读锁的调用方复用
+func (s ScanConfig) analyzerOption(analyzerName, key, fallback string) string {
+	if opts, ok := s.AnalyzerOptions[analyzerName]; ok {
 		if value, ok := opts[key]; ok && value != "" {
 			return value
 		}
 	}
 	if key == "offline" {
-		if c.Scan.Offline {
+		if s.Offline {
 			return "true"
 		}
 		return "false"
@@ -115,7 +205,20 @@ func (c *Config) AnalyzerOption(analyzerName, key, fallback string) string {
 // 除了明确的 true/false 之外任何内容都是配置错误：把拼写错误静默读成 false，
 // 正是设置看起来开着实际却关着的原因
 func (c *Config) AnalyzerFlag(analyzerName, key string, fallback bool) (bool, error) {
-	raw := c.AnalyzerOption(analyzerName, key, "")
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Scan.analyzerFlag(analyzerName, key, fallback)
+}
+
+// ScanFlag 与 AnalyzerFlag 相同，但针对一份已取出的快照
+//
+// 扫描开始后配置可能被改，整次运行应当只认开头那份快照
+func (s ScanConfig) ScanFlag(analyzerName, key string, fallback bool) (bool, error) {
+	return s.analyzerFlag(analyzerName, key, fallback)
+}
+
+func (s ScanConfig) analyzerFlag(analyzerName, key string, fallback bool) (bool, error) {
+	raw := s.analyzerOption(analyzerName, key, "")
 	if raw == "" {
 		return fallback, nil
 	}

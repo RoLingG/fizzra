@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rolingg/fizzra/backend/internal/analyzer"
@@ -47,6 +48,12 @@ type Service struct {
 	Enqueuer Enqueuer
 	// Engine 同步运行单次分析（命令行和 worker 使用，HTTP 层只调 Enqueuer）
 	Engine *Engine
+
+	// settingsMu 串行化系统页的三个写操作：读旧值、写 SQLite、更新内存
+	//
+	// 只靠 config 内部的锁不够：并发两次 Set 会各自读到同一份旧值，后写的把先写的
+	// 覆盖掉，数据库里也会留下对方刚写的那一版
+	settingsMu sync.Mutex
 }
 
 // Enqueuer 把一次分析提交到任务队列
@@ -507,7 +514,7 @@ func (s *Service) ResolveProject(ctx context.Context, idOrName string) (*model.P
 func (s *Service) AnalyzersFor(p *model.Project) ([]analyzer.Analyzer, error) {
 	names := []string(p.DefaultAnalyzers)
 	if len(names) == 0 {
-		names = s.Cfg.Scan.EnabledAnalyzers
+		names = s.Cfg.ScanSnapshot().EnabledAnalyzers
 	}
 	return s.Registry.New(names)
 }
@@ -535,7 +542,7 @@ func (s *Service) StartAnalysis(ctx context.Context, in StartAnalysisInput) (*mo
 	}
 
 	// 现在就解析分析器集合，非法的名字因此在请求时就失败
-	analyzers, err := s.Registry.New(pickAnalyzers(in.Analyzers, project.DefaultAnalyzers, s.Cfg.Scan.EnabledAnalyzers))
+	analyzers, err := s.Registry.New(pickAnalyzers(in.Analyzers, project.DefaultAnalyzers, s.Cfg.ScanSnapshot().EnabledAnalyzers))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
 	}
@@ -1093,10 +1100,13 @@ type SystemInfo struct {
 // 做成运行时可改，而不只是配置文件，因为正确答案取决于机器当下的连通性，
 // 为了翻一个标志重启服务器并不划算
 func (s *Service) SetOffline(ctx context.Context, offline bool) error {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
 	if err := s.saveSetting(settingKeyOffline, offline); err != nil {
 		return err
 	}
-	s.Cfg.Scan.Offline = offline
+	s.Cfg.SetOffline(offline)
 	s.Log.Info("offline mode changed", "offline", offline)
 	return nil
 }
@@ -1129,8 +1139,12 @@ func (s *Service) SetAnalyzerOptions(ctx context.Context, analyzerName string, o
 		}
 	}
 
-	next := make(map[string]map[string]string, len(s.Cfg.Scan.AnalyzerOptions)+1)
-	maps.Copy(next, s.Cfg.Scan.AnalyzerOptions)
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
+	current := s.Cfg.ScanSnapshot().AnalyzerOptions
+	next := make(map[string]map[string]string, len(current)+1)
+	maps.Copy(next, current)
 	if len(options) == 0 {
 		// 空映射表示「回到默认值」，那是条目的缺席，而不是一个装满空字符串的
 		// 映射
@@ -1142,7 +1156,7 @@ func (s *Service) SetAnalyzerOptions(ctx context.Context, analyzerName string, o
 	if err := s.saveSetting(settingKeyAnalyzerOptions, next); err != nil {
 		return err
 	}
-	s.Cfg.Scan.AnalyzerOptions = next
+	s.Cfg.ReplaceAnalyzerOptions(next)
 	s.Log.Info("analyzer options changed", "analyzer", analyzerName, "options", options)
 	return nil
 }
@@ -1186,11 +1200,18 @@ func (s *Service) SetToolDirs(ctx context.Context, dirs []string) ([]string, err
 		cleaned = append(cleaned, dir)
 	}
 
-	if err := s.saveSetting(settingKeyToolDirs, cleaned); err != nil {
+	// 落库与改内存要串行，Reprobe 可能跑几秒，放到锁外避免拖住其它写操作
+	s.settingsMu.Lock()
+	err := s.saveSetting(settingKeyToolDirs, cleaned)
+	if err == nil {
+		s.Cfg.SetToolDirs(cleaned)
+		analyzer.SetExtraToolDirs(cleaned)
+	}
+	s.settingsMu.Unlock()
+	if err != nil {
 		return nil, err
 	}
-	s.Cfg.Scan.ToolDirs = cleaned
-	analyzer.SetExtraToolDirs(cleaned)
+
 	if s.Avail != nil && s.Registry != nil {
 		s.Avail.Reprobe(s.Registry)
 	}
@@ -1363,8 +1384,9 @@ var Version = "dev"
 
 // Info 汇总服务器状态
 func (s *Service) Info(ctx context.Context) SystemInfo {
-	toolDirs := make([]string, len(s.Cfg.Scan.ToolDirs))
-	copy(toolDirs, s.Cfg.Scan.ToolDirs)
+	// 一次取快照，避免序列化途中配置被改导致响应里几个字段来自不同版本
+	scan := s.Cfg.ScanSnapshot()
+	toolDirs := scan.ToolDirs
 	if toolDirs == nil {
 		toolDirs = []string{}
 	}
@@ -1377,8 +1399,8 @@ func (s *Service) Info(ctx context.Context) SystemInfo {
 		WorkDir:         workDir,
 		ConfigFile:      s.Cfg.Source,
 		Tools:           s.Avail.Snapshot(),
-		Offline:         s.Cfg.Scan.Offline,
-		AnalyzerOptions: s.Cfg.Scan.AnalyzerOptions,
+		Offline:         scan.Offline,
+		AnalyzerOptions: scan.AnalyzerOptions,
 		ToolDirs:        toolDirs,
 		MinScore:        s.Cfg.Quality.MinScore,
 	}

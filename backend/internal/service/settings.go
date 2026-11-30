@@ -44,7 +44,7 @@ func LoadPersistedSettings(data store.Data, cfg *config.Config, log *slog.Logger
 					}
 				}
 			}
-			cfg.Scan.ToolDirs = dirs
+			cfg.SetToolDirs(dirs)
 		}
 	} else if !errors.Is(err, store.ErrNotFound) && log != nil {
 		log.Warn("load persisted toolDirs setting failed", "err", err)
@@ -57,7 +57,7 @@ func LoadPersistedSettings(data store.Data, cfg *config.Config, log *slog.Logger
 				log.Warn("ignore corrupted persisted offline setting", "err", jerr)
 			}
 		} else {
-			cfg.Scan.Offline = offline
+			cfg.SetOffline(offline)
 		}
 	} else if !errors.Is(err, store.ErrNotFound) && log != nil {
 		log.Warn("load persisted offline setting failed", "err", err)
@@ -70,7 +70,7 @@ func LoadPersistedSettings(data store.Data, cfg *config.Config, log *slog.Logger
 				log.Warn("ignore corrupted persisted analyzerOptions setting", "err", jerr)
 			}
 		} else {
-			cfg.Scan.AnalyzerOptions = opts
+			cfg.ReplaceAnalyzerOptions(opts)
 		}
 	} else if !errors.Is(err, store.ErrNotFound) && log != nil {
 		log.Warn("load persisted analyzerOptions setting failed", "err", err)

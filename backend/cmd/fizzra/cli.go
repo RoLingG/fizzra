@@ -393,7 +393,7 @@ func runScan(ctx context.Context, app *App, opts cliOptions) (*model.Project, *m
 	// 这个参数只覆盖本次运行的配置。之所以改共享配置，是因为引擎从那里读离线行为，
 	// 而为了传达同一件事再把一个参数穿过每一层，是比改那个唯一归属地更差的接缝
 	if opts.Offline {
-		app.Cfg.Scan.Offline = true
+		app.Cfg.SetOffline(true)
 	}
 
 	analysis := &model.Analysis{
@@ -978,8 +978,15 @@ func (a *App) evaluateCIGate(in ciGateInput) quality.GateResult {
 		qGate = applied
 	}
 
+	// 与引擎同一个过滤函数：传递依赖的漏洞默认不计分，否则同一个仓库
+	// 在命令行与面板上会得到两个不同的分数
+	scored := quality.ScoredIssues(in.Issues, func(name string) bool {
+		flag, err := a.Cfg.AnalyzerFlag(name, "scoredTransitive", false)
+		return err == nil && flag
+	})
+
 	input := quality.Input{
-		Issues:  in.Issues,
+		Issues:  scored,
 		Metrics: in.Analysis.Metrics,
 		Loc:     in.Analysis.Metrics.CodeLines,
 	}
