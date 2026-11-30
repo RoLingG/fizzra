@@ -96,21 +96,18 @@ func (a *SpotBugsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	}
 
 	// 结果写临时文件：文本模式下 SpotBugs 还会往 stdout 追加人类可读的汇总
-	out, err := os.CreateTemp("", "fizzra-spotbugs-*.xml")
+	tmpDir, err := os.MkdirTemp("", "fizzra-spotbugs-*")
 	if err != nil {
-		return nil, fmt.Errorf("create spotbugs report file: %w", err)
+		return nil, fmt.Errorf("create spotbugs temp dir: %w", err)
 	}
-	outPath := out.Name()
-	// 外部工具接下来要往这个路径写，句柄没释放干净会导致写入失败
-	if err := out.Close(); err != nil {
-		return nil, fmt.Errorf("close spotbugs report file: %w", err)
-	}
-	defer func() {
-		// 删不掉只是留个临时文件，不影响本次分析的结果
-		if err := os.Remove(outPath); err != nil {
-			actx.Log.Warn("remove temp report", "path", outPath, "err", err)
+	defer func(path string) {
+		// 删不掉只是留个临时目录，不影响本次分析的结果
+		if err := os.RemoveAll(path); err != nil {
+			actx.Log.Warn("remove spotbugs temp dir", "path", path, "err", err)
 		}
-	}()
+	}(tmpDir)
+
+	outPath := filepath.Join(tmpDir, "spotbugs-report.xml")
 
 	args := []string{
 		"-textui",

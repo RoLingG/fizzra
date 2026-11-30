@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -80,21 +81,18 @@ func (a *CppcheckAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	}
 
 	// XML 走 stderr，而 Runner 只返回 stdout，所以让它写文件
-	out, err := os.CreateTemp("", "fizzra-cppcheck-*.xml")
+	tmpDir, err := os.MkdirTemp("", "fizzra-cppcheck-*")
 	if err != nil {
-		return nil, fmt.Errorf("create cppcheck report file: %w", err)
+		return nil, fmt.Errorf("create cppcheck temp dir: %w", err)
 	}
-	outPath := out.Name()
-	// 外部工具接下来要往这个路径写，句柄没释放干净会导致写入失败
-	if err := out.Close(); err != nil {
-		return nil, fmt.Errorf("close cppcheck report file: %w", err)
-	}
-	defer func() {
-		// 删不掉只是留个临时文件，不影响本次分析的结果
-		if err := os.Remove(outPath); err != nil {
-			actx.Log.Warn("remove temp report", "path", outPath, "err", err)
+	defer func(path string) {
+		// 删不掉只是留个临时目录，不影响本次分析的结果
+		if err := os.RemoveAll(path); err != nil {
+			actx.Log.Warn("remove cppcheck temp dir", "path", path, "err", err)
 		}
-	}()
+	}(tmpDir)
+
+	outPath := filepath.Join(tmpDir, "cppcheck-report.xml")
 
 	args := []string{
 		"--enable=all",

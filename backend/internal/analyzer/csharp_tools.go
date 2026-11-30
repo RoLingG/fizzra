@@ -95,21 +95,18 @@ func (a *RoslynatorAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 		return nil, err
 	}
 
-	out, err := os.CreateTemp("", "fizzra-roslynator-*.sarif")
+	tmpDir, err := os.MkdirTemp("", "fizzra-roslynator-*")
 	if err != nil {
-		return nil, fmt.Errorf("create roslynator report file: %w", err)
+		return nil, fmt.Errorf("create roslynator temp dir: %w", err)
 	}
-	outPath := out.Name()
-	// 外部工具接下来要往这个路径写，句柄没释放干净会导致写入失败
-	if err := out.Close(); err != nil {
-		return nil, fmt.Errorf("close roslynator report file: %w", err)
-	}
-	defer func() {
-		// 删不掉只是留个临时文件，不影响本次分析的结果
-		if err := os.Remove(outPath); err != nil {
-			actx.Log.Warn("remove temp report", "path", outPath, "err", err)
+	defer func(path string) {
+		// 删不掉只是留个临时目录，不影响本次分析的结果
+		if err := os.RemoveAll(path); err != nil {
+			actx.Log.Warn("remove roslynator temp dir", "path", path, "err", err)
 		}
-	}()
+	}(tmpDir)
+
+	outPath := filepath.Join(tmpDir, "roslynator-report.sarif")
 
 	args := append([]string{
 		"analyze", project,

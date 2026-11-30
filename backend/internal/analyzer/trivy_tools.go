@@ -107,7 +107,12 @@ func (a *TrivyAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create trivy temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func(path string) {
+		// 删不掉只是留个临时目录，不影响本次分析的结果
+		if err := os.RemoveAll(path); err != nil {
+			actx.Log.Warn("remove trivy temp dir", "path", path, "err", err)
+		}
+	}(tmpDir)
 
 	reportPath := filepath.Join(tmpDir, "trivy-config.json")
 	args := trivyConfigArgs(reportPath)

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1129,9 +1130,7 @@ func (s *Service) SetAnalyzerOptions(ctx context.Context, analyzerName string, o
 	}
 
 	next := make(map[string]map[string]string, len(s.Cfg.Scan.AnalyzerOptions)+1)
-	for k, v := range s.Cfg.Scan.AnalyzerOptions {
-		next[k] = v
-	}
+	maps.Copy(next, s.Cfg.Scan.AnalyzerOptions)
 	if len(options) == 0 {
 		// 空映射表示「回到默认值」，那是条目的缺席，而不是一个装满空字符串的
 		// 映射

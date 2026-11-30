@@ -129,7 +129,12 @@ func (a *BanditAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create bandit temp dir: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func(path string) {
+		// 删不掉只是留个临时目录，不影响本次分析的结果
+		if err := os.RemoveAll(path); err != nil {
+			actx.Log.Warn("remove bandit temp dir", "path", path, "err", err)
+		}
+	}(tmpDir)
 
 	reportPath := filepath.Join(tmpDir, "bandit-report.json")
 	includeTests := actx.OptionBool(a.Name(), "includeTests", false)
@@ -143,9 +148,8 @@ func (a *BanditAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		if inv.viaPyMod && isPythonModuleMissing(out, "bandit") {
 			return nil, ErrToolUnavailable("bandit")
 		}
-		var exit *ExitError
 		// bandit 退出码 1 表示发现安全问题；若报告文件已产出则继续解析
-		if !errors.As(runErr, &exit) {
+		if _, ok := errors.AsType[*ExitError](runErr); !ok {
 			return nil, fmt.Errorf("bandit failed: %w", runErr)
 		}
 		actx.Log.Debug("bandit exited non-zero", "err", runErr)
@@ -254,7 +258,7 @@ func banditAdvice(ruleID string, cweID int, confidence string) string {
 			parts = append(parts, tip)
 		}
 	}
-	meta := []string{}
+	var meta []string
 	if cweID > 0 {
 		meta = append(meta, fmt.Sprintf("CWE-%d", cweID))
 	}

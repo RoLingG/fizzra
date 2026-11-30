@@ -266,8 +266,8 @@ func bootstrap(cfg *config.Config, log *slog.Logger) (*App, error) {
 	ok := false
 	defer func() {
 		if !ok {
-			if cerr := db.Close(); cerr != nil {
-				log.Warn("database close failed", "err", cerr)
+			if closeErr := db.Close(); closeErr != nil {
+				log.Warn("database close failed", "err", closeErr)
 			}
 		}
 	}()

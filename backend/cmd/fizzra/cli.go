@@ -400,7 +400,7 @@ func runScan(ctx context.Context, app *App, opts cliOptions) (*model.Project, *m
 		ID:        model.NewID("ana"),
 		ProjectID: project.ID,
 		Status:    model.StatusPending,
-		Trigger:   triggerFor(opts),
+		Trigger:   triggerFor(),
 		Branch:    project.Branch,
 		Path:      project.LocalPath,
 		Analyzers: opts.Analyzers,
@@ -426,7 +426,8 @@ func runScan(ctx context.Context, app *App, opts cliOptions) (*model.Project, *m
 	return project, updated, nil
 }
 
-func triggerFor(opts cliOptions) string {
+// triggerFor 按运行环境判定这次扫描是 CI 触发还是手动执行
+func triggerFor() string {
 	if os.Getenv("CI") != "" || os.Getenv("GITHUB_ACTIONS") != "" || os.Getenv("GITLAB_CI") != "" {
 		return model.TriggerCI
 	}
@@ -457,41 +458,69 @@ func validateScanFormat(format, output string) error {
 	}
 }
 
-func cmdScan(app *App, args []string) int {
+// scanSession scan 与 ci 共用的准备阶段：解析参数、校验格式、跑一次扫描、读回问题
+//
+// 两个子命令的差别只在参数解析后追加的门禁判定与报告输出方式，
+// 前半段完全一致，抽出来免得改一处忘另一处
+type scanSession struct {
+	opts     cliOptions
+	project  *model.Project
+	analysis *model.Analysis
+	issues   []model.Issue
+	cancel   context.CancelFunc
+}
+
+// prepareScan 返回一个已跑完、问题已读回的过程，调用方负责 defer 它的 cancel
+//
+// 出错时直接返回退出码，调用方拿到后应立即 return
+func prepareScan(app *App, args []string, usage string) (*scanSession, int, bool) {
 	opts, err := parseCommonFlags(args)
 	if err != nil {
 		if errors.Is(err, errHelp) {
-			fmt.Println(scanUsage)
-			return 0
+			fmt.Println(usage)
+			return nil, 0, true
 		}
-		fmt.Fprintf(os.Stderr, "error: %v\n\n%s\n", err, scanUsage)
-		return 2
+		fmt.Fprintf(os.Stderr, "error: %v\n\n%s\n", err, usage)
+		return nil, 2, true
 	}
 	if err := validateScanFormat(opts.Format, opts.Output); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 2
+		return nil, 2, true
 	}
 
+	// 调用方在出错分支也必须调 cancel，否则信号监听会一直挂到进程结束
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
 
 	project, analysis, runErr := runScan(ctx, app, opts)
 	if runErr != nil {
+		cancel()
 		fmt.Fprintf(os.Stderr, "scan failed: %v\n", runErr)
-		return 1
+		return nil, 1, true
 	}
 
 	issues, err := loadIssues(app, analysis.ID)
 	if err != nil {
+		cancel()
 		fmt.Fprintf(os.Stderr, "load issues: %v\n", err)
-		return 1
+		return nil, 1, true
 	}
 
+	return &scanSession{opts: opts, project: project, analysis: analysis, issues: issues, cancel: cancel}, 0, false
+}
+
+func cmdScan(app *App, args []string) int {
+	sess, code, failed := prepareScan(app, args, scanUsage)
+	if failed {
+		return code
+	}
+	defer sess.cancel()
+
+	opts := sess.opts
 	target := reportTarget{
 		App:      app,
-		Project:  project,
-		Analysis: analysis,
-		Issues:   issues,
+		Project:  sess.project,
+		Analysis: sess.analysis,
+		Issues:   sess.issues,
 		Options:  opts,
 	}
 
@@ -503,7 +532,7 @@ func cmdScan(app *App, args []string) int {
 	case "sarif":
 		return target.sarif()
 	case "text", "":
-		printScanSummary(project, analysis, issues, opts.Quiet)
+		printScanSummary(sess.project, sess.analysis, sess.issues, opts.Quiet)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown format %q (use text, json, html or sarif)\n", opts.Format)
 		return 2
@@ -737,36 +766,14 @@ func cmdCI(app *App, args []string) int {
 		}
 	}
 
-	opts, err := parseCommonFlags(ciArgs)
-	if err != nil {
-		if errors.Is(err, errHelp) {
-			fmt.Println(ciUsage)
-			return 0
-		}
-		fmt.Fprintf(os.Stderr, "error: %v\n\n%s\n", err, ciUsage)
-		return 2
+	sess, code, failed := prepareScan(app, ciArgs, ciUsage)
+	if failed {
+		return code
 	}
-	// text 只有终端摘要，没有文件可写。静默忽略 --output 会让用户以为报告
-	// 生成了，所以这里直接拒绝
-	if err := validateScanFormat(opts.Format, opts.Output); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
-		return 2
-	}
+	defer sess.cancel()
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-
-	project, analysis, runErr := runScan(ctx, app, opts)
-	if runErr != nil {
-		fmt.Fprintf(os.Stderr, "scan failed: %v\n", runErr)
-		return 1
-	}
-
-	issues, err := loadIssues(app, analysis.ID)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "load issues: %v\n", err)
-		return 1
-	}
+	opts := sess.opts
+	project, analysis, issues := sess.project, sess.analysis, sess.issues
 
 	// 走 stderr，和报告正文分开，调用方 grep 这一行前缀即可
 	if ci.PrintProject {
