@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"strconv"
 	"strings"
@@ -361,11 +362,11 @@ func (a *VulnerabilityAnalyzer) parse(raw []byte) ([]Issue, error) {
 			first := trace[0]
 			module, version = first.Module, first.Version
 			// 从后往前找第一个带位置的帧，它最深
-			for i := len(trace) - 1; i >= 0; i-- {
-				if trace[i].Position != nil {
-					file = filepath.ToSlash(trace[i].Position.Filename)
-					line = trace[i].Position.Line
-					col = trace[i].Position.Column
+			for _, t := range slices.Backward(trace) {
+				if t.Position != nil {
+					file = filepath.ToSlash(t.Position.Filename)
+					line = t.Position.Line
+					col = t.Position.Column
 					break
 				}
 			}

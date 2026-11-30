@@ -360,10 +360,7 @@ func (h *Handler) listIssues(c *gin.Context) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	offset := queryInt(c, "offset", 0)
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(queryInt(c, "offset", 0), 0)
 
 	filter := store.IssueFilter{
 		Limit:   limit,

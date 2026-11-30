@@ -122,8 +122,7 @@ func (a *TrivyAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		if IsTimeout(runErr) {
 			return nil, runErr
 		}
-		var exit *ExitError
-		if !errors.As(runErr, &exit) {
+		if _, ok := errors.AsType[*ExitError](runErr); !ok {
 			return nil, fmt.Errorf("trivy failed: %w", runErr)
 		}
 		actx.Log.Debug("trivy config exited non-zero", "err", runErr)

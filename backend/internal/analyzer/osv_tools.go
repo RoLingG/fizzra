@@ -217,8 +217,7 @@ func (a *OsvScannerAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 		if IsTimeout(err) {
 			return nil, fmt.Errorf("%w (osv-scanner may be querying OSV API; enable offline mode if air-gapped)", err)
 		}
-		var exit *ExitError
-		if errors.As(err, &exit) {
+		if exit, ok := errors.AsType[*ExitError](err); ok {
 			// OSV-Scanner v2 用退出码 1 表示发现漏洞，128 表示未找到任何可扫描包
 			if exit.Code == 128 && jsonPayload(out) == nil {
 				return nil, ErrNothingToCheck("osv-scanner found no lockfiles or packages to scan")
