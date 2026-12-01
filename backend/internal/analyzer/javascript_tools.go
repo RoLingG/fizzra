@@ -52,8 +52,8 @@ func (a *OxlintAnalyzer) ProbeCommands() [][]string {
 // AvailableIn 报告这个项目里能不能跑 oxlint
 //
 // 覆盖 ProjectScoped，走 npx 的分析器不能只看 PATH，理由见接口定义处
-func (a *OxlintAnalyzer) AvailableIn(projectPath string) bool {
-	return analyzerAvailableIn(projectPath, "oxlint")
+func (a *OxlintAnalyzer) AvailableIn(projectPath string, runner Runner) bool {
+	return analyzerAvailableIn(projectPath, runner, "oxlint")
 }
 
 // oxlintOptionGroup 把面板里的布尔开关映射到 oxlint 的规则类或内置插件参数

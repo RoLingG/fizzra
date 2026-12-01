@@ -42,8 +42,8 @@ func (a *KnipAnalyzer) ProbeCommands() [][]string {
 }
 
 // AvailableIn 报告给定项目能否运行 knip，检查全局 PATH 与项目 node_modules/.bin
-func (a *KnipAnalyzer) AvailableIn(projectPath string) bool {
-	return analyzerAvailableIn(projectPath, "knip")
+func (a *KnipAnalyzer) AvailableIn(projectPath string, runner Runner) bool {
+	return analyzerAvailableIn(projectPath, runner, "knip")
 }
 
 // Options 将容易产生噪音的细粒度检查做成面板开关

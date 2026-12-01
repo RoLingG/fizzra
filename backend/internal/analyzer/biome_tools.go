@@ -68,8 +68,8 @@ func (a *BiomeAnalyzer) ProbeCommands() [][]string {
 // AvailableIn 报告这个项目里能不能跑 biome
 //
 // 覆盖 ProjectScoped，走 npx 的分析器不能只看 PATH，理由见接口定义处
-func (a *BiomeAnalyzer) AvailableIn(projectPath string) bool {
-	return analyzerAvailableIn(projectPath, "biome")
+func (a *BiomeAnalyzer) AvailableIn(projectPath string, runner Runner) bool {
+	return analyzerAvailableIn(projectPath, runner, "biome")
 }
 
 // biomeReport 对应 `biome check --reporter=json` 的输出

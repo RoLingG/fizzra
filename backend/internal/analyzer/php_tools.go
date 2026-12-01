@@ -49,23 +49,31 @@ func (a *PhpstanAnalyzer) ProbeCommands() [][]string {
 //
 // 只做文件系统与 PATH 检查，不起子进程。探测与扫描共用 --timeout，
 // 慢的探测会被杀掉，于是一个装好的工具会被报成缺失
-func (a *PhpstanAnalyzer) AvailableIn(projectPath string) bool {
+func (a *PhpstanAnalyzer) AvailableIn(projectPath string, runner Runner) bool {
 	if projectPath == "" {
 		return false
 	}
 	// 全局多渠道（PATH / FIZZRA_TOOLS_DIR / fizzra tools/ / FIZZRA_PHPSTAN_HOME）或项目内 tools/
-	hasTool := lookPathAny("phpstan", "phpstan.bat", "phpstan.phar") ||
+	hasTool := lookPathAny(runner, "phpstan", "phpstan.bat", "phpstan.phar") ||
 		findProjectTool(projectPath, "phpstan", "phpstan.bat", "phpstan.phar") != ""
 	if !hasTool {
 		return false
 	}
 	// 无论哪种形式，最终都要有 PHP 解释器来执行
-	return lookPathAny("php", "php.exe")
+	return lookPathAny(runner, "php", "php.exe")
 }
 
-// lookPathAny 报告候选名里是否有一个能在全局多渠道中解析，供拿不到 Runner 的可用性检查使用
-func lookPathAny(names ...string) bool {
+// lookPathAny 报告候选名里是否有一个能被解析
+//
+// 传入 runner 时优先走 runner.LookPath（复用缓存并支持测试 stub），nil 时回退全局多渠道探测
+func lookPathAny(runner Runner, names ...string) bool {
 	for _, name := range names {
+		if runner != nil {
+			if _, err := runner.LookPath(name); err == nil {
+				return true
+			}
+			continue
+		}
 		if findGlobalTool(name) != "" {
 			return true
 		}

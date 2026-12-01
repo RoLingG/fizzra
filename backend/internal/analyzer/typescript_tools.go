@@ -64,8 +64,8 @@ func (a *TscAnalyzer) ProbeCommands() [][]string {
 //
 // Requires 报的是 npx，真正要跑的是项目自己的编译器，只看 PATH 会把「项目里
 // 没装 typescript」误判成就绪。两个编译器认其一即可，与 tscCommand 的选择一致
-func (a *TscAnalyzer) AvailableIn(projectPath string) bool {
-	return analyzerAvailableIn(projectPath, "vue-tsc") || analyzerAvailableIn(projectPath, "tsc")
+func (a *TscAnalyzer) AvailableIn(projectPath string, runner Runner) bool {
+	return analyzerAvailableIn(projectPath, runner, "vue-tsc") || analyzerAvailableIn(projectPath, runner, "tsc")
 }
 
 // tsDiagnostic  `tsc --pretty false` 输出中的一行

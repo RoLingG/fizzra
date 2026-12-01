@@ -39,8 +39,8 @@ func (a *JscpdAnalyzer) ProbeCommands() [][]string {
 	return [][]string{{"jscpd"}, {"npx", "--no-install", "jscpd"}}
 }
 
-func (a *JscpdAnalyzer) AvailableIn(projectPath string) bool {
-	return analyzerAvailableIn(projectPath, "jscpd")
+func (a *JscpdAnalyzer) AvailableIn(projectPath string, runner Runner) bool {
+	return analyzerAvailableIn(projectPath, runner, "jscpd")
 }
 
 // Options 暴露测试文件开关

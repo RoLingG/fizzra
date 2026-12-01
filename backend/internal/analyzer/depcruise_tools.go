@@ -41,8 +41,8 @@ func (a *DepcruiseAnalyzer) ProbeCommands() [][]string {
 	return [][]string{{"depcruise"}, {"npx", "--no-install", "depcruise"}}
 }
 
-func (a *DepcruiseAnalyzer) AvailableIn(projectPath string) bool {
-	return analyzerAvailableIn(projectPath, "depcruise")
+func (a *DepcruiseAnalyzer) AvailableIn(projectPath string, runner Runner) bool {
+	return analyzerAvailableIn(projectPath, runner, "depcruise")
 }
 
 // Options 暴露孤儿模块与纯类型循环开关

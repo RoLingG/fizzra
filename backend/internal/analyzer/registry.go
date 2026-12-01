@@ -335,6 +335,10 @@ func ReadinessForLanguage(registry *Registry, avail *Availability, lang string) 
 // 判定是双向的，ProjectScoped 说不可用就一定不可用，即使全局探测说就绪
 func ReadinessInProject(registry *Registry, avail *Availability, lang, projectPath string) []AnalyzerReadiness {
 	out := ReadinessForLanguage(registry, avail, lang)
+	var runner Runner
+	if avail != nil {
+		runner = avail.runner
+	}
 	for i := range out {
 		an := registry.byName(out[i].Name)
 		ps, ok := an.(ProjectScoped)
@@ -349,7 +353,7 @@ func ReadinessInProject(registry *Registry, avail *Availability, lang, projectPa
 			}
 			continue
 		}
-		if ps.AvailableIn(projectPath) {
+		if ps.AvailableIn(projectPath, runner) {
 			// 项目里有它能用的东西，就覆盖全局探测的否定结论。
 			// 例如 PHPStan 就需要这一条探测
 			out[i].Ready = true

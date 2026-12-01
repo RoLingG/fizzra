@@ -78,9 +78,12 @@ func analyzerInstallHint(a Analyzer) string {
 type ProjectScoped interface {
 	// AvailableIn 报告该分析器在给定项目里是否具备运行条件
 	//
+	// runner 用于查询全局命令，便于测试注入 stub 并复用 ExecRunner 的路径缓存，
+	// 传 nil 时回退到直接探测全局多渠道目录。
+	//
 	// 只做文件系统与 PATH 的检查，不要起子进程，探测会和扫描共用 --timeout，
 	// 慢的探测会被杀掉，于是一个装好的工具被误报成缺失
-	AvailableIn(projectPath string) bool
+	AvailableIn(projectPath string, runner Runner) bool
 }
 
 // LanguageScoped 可选接口，供只处理特定语言的分析器实现
@@ -122,8 +125,8 @@ func AppliesToLanguage(a Analyzer, lang string) bool {
 //
 // 两个位置对应两种安装方式，全局装的在 PATH 上，装进项目的在 devDependencies 里。
 // 前者自然可用，后者才是 ProjectScoped 要解决的场景
-func analyzerAvailableIn(projectPath, name string) bool {
-	if lookPathAny(name, name+".exe", name+".cmd") {
+func analyzerAvailableIn(projectPath string, runner Runner, name string) bool {
+	if lookPathAny(runner, name, name+".exe", name+".cmd") {
 		return true
 	}
 	if projectPath == "" {
