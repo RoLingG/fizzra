@@ -2,15 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { storeToRefs } from 'pinia'
 import { motion } from 'motion-v'
 import en from 'element-plus/es/locale/lang/en'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 
-import { reportError, systemApi } from '@/api/client'
-import type { AnalyzerReadiness, SystemInfo } from '@/api/types'
+import { reportError } from '@/api/client'
+import type { AnalyzerReadiness } from '@/api/types'
 import { pageVariants, reduceMotion } from '@/composables/useMotion'
 import { useTheme, type ThemeChoice } from '@/composables/useTheme'
 import { setLocale, type Locale } from '@/locales'
+import { useSystemStore } from '@/stores/system'
+import { useScanStore } from '@/stores/scan'
 
 const { t, locale } = useI18n()
 
@@ -48,7 +51,12 @@ function onLanguageChange(next: Locale) {
   setLocale(next)
 }
 
-const info = ref<SystemInfo | null>(null)
+const systemStore = useSystemStore()
+const scanStore = useScanStore()
+const { info, unavailable } = storeToRefs(systemStore)
+// 实时扫描数以 SSE 活跃表为准，未建连或刚启动时以系统快照兜底
+const runningTasks = computed(() => Math.max(scanStore.runningCount, info.value?.runningTasks ?? 0))
+let unsubScan: (() => void) | null = null
 
 // 顶栏阴影只在页面滚动后出现，静止时保持和 demo 一样的平面感
 // passive + 只在跨越阈值时写一次 state，避免每个滚动像素都触发渲染
@@ -82,8 +90,6 @@ const activeName = computed(() => {
   return route.name as string
 })
 
-const unavailable = computed(() => (info.value?.analyzers ?? []).filter((a) => !a.ready))
-
 function tooltipFor(items: AnalyzerReadiness[]): string {
   return items.map((a) => `${a.name}: ${(a.missingTools ?? []).join(', ')}`).join('\n')
 }
@@ -94,17 +100,16 @@ watchEffect(() => {
   document.title = key ? `${t(key)} · Fizzra` : 'Fizzra'
 })
 
-// 系统页增删工具目录或点击「重新探测」后同步更新顶栏徽标，不必刷新整页
-function onSystemInfoUpdated(event: Event) {
-  const detail = (event as CustomEvent<SystemInfo>).detail
-  if (detail) info.value = detail
-}
-
 onMounted(async () => {
   window.addEventListener('scroll', onScroll, { passive: true })
-  window.addEventListener('fizzra:system-info', onSystemInfoUpdated)
+  // 全局订阅扫描事件，让顶栏「运行中」徽标随任意页面的扫描启停即时更新
+  unsubScan = scanStore.subscribe((ev) => {
+    if (ev.type === 'finished') {
+      void systemStore.fetch(true).catch(() => {})
+    }
+  })
   try {
-    info.value = await systemApi.info()
+    await systemStore.fetch()
   } catch (error) {
     reportError(error, t('errors.loadSystem'))
   }
@@ -112,7 +117,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', onScroll)
-  window.removeEventListener('fizzra:system-info', onSystemInfoUpdated)
+  unsubScan?.()
+  unsubScan = null
+  scanStore.disconnect()
 })
 </script>
 
@@ -188,8 +195,8 @@ onBeforeUnmount(() => {
               </span>
             </el-tooltip>
 
-            <span v-if="info?.runningTasks" class="status-chip status-running">
-              {{ t('app.tasksRunning', info.runningTasks) }}
+            <span v-if="runningTasks" class="status-chip status-running">
+              {{ t('app.tasksRunning', runningTasks) }}
             </span>
 
             <span v-if="info" class="version mono">{{ info.version }}</span>

@@ -1,147 +1,41 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+// 项目列表：自定义排序、批量删除栏、实时扫描状态与操作入口，表单向导委托给 ProjectFormDialog
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, type FormInstance, type FormRules, type TableInstance } from 'element-plus'
+import { ElMessage, type TableInstance } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 
-import { projectApi, reportError, systemApi } from '@/api/client'
-import type {
-  Analysis,
-  AnalyzerReadiness,
-  ProjectKind,
-  ProjectLanguage,
-  ProjectSummary,
-} from '@/api/types'
-import { scoreClass, projectFramework, statusTagType } from '@/api/format'
+import { projectApi, reportError } from '@/api/client'
+import type { Analysis, ProjectSummary } from '@/api/types'
+import { scoreClass, statusTagType } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
 import { useScanEvents } from '@/composables/useScanEvents'
+import { useConfirmDialog } from '@/composables/useConfirmDialog'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import ProjectFormDialog from '@/components/project/ProjectFormDialog.vue'
+import { useSystemStore } from '@/stores/system'
+import { useScanStore } from '@/stores/scan'
 
 const router = useRouter()
 const { t } = useI18n()
 
 const { formatRelative, languageLabel } = useFormat()
-
-// 语言决定运行哪些分析器
-const languageOptions: ProjectLanguage[] = ['go', 'rust', 'python', 'javascript', 'java', 'csharp', 'cpp', 'php']
-
-const kindOptions = [
-  { value: '' as ProjectKind, title: 'kindGo', note: 'kindGoNote' },
-  { value: 'wails' as ProjectKind, title: 'kindWails', note: 'wailsNote' },
-]
+const systemStore = useSystemStore()
+const scanStore = useScanStore()
+const { state: confirmState, ask: askConfirm, settle: settleConfirm } = useConfirmDialog()
 
 const loading = ref(true)
 const projects = ref<ProjectSummary[]>([])
-const analyzers = ref<AnalyzerReadiness[]>([])
 
 const dialogOpen = ref(false)
-const saving = ref(false)
-const editingId = ref<string | null>(null)
-const formRef = ref<FormInstance>()
-const step = ref(1)
-const kindGroup = ref<HTMLElement>()
-
-const confirmOpen = ref(false)
-const confirmTitle = ref('')
-const confirmBody = ref('')
-const confirmWord = ref('')
-const confirmTyped = ref('')
-let confirmResolve: ((ok: boolean) => void) | null = null
-
-function askConfirm(title: string, body: string, word = ''): Promise<boolean> {
-  confirmTitle.value = title
-  confirmBody.value = body
-  confirmWord.value = word
-  confirmTyped.value = ''
-  confirmOpen.value = true
-  return new Promise((resolve) => {
-    confirmResolve = resolve
-  })
-}
-
-function settleConfirm(ok: boolean) {
-  confirmOpen.value = false
-  confirmResolve?.(ok)
-  confirmResolve = null
-}
-
-const form = reactive({
-  name: '',
-  description: '',
-  // 两个来源二选一，sourceType 决定提交哪一个
-  sourceType: 'local' as 'local' | 'repo',
-  repoUrl: '',
-  branch: '',
-  localPath: '',
-  language: 'go' as ProjectLanguage,
-  kind: '' as ProjectKind,
-  color: '#3b82f6',
-  analyzers: [] as string[],
-})
-
-// 切换来源时清空另一侧，避免提交残留的路径或地址
-function onSourceChange(type: 'local' | 'repo') {
-  if (type === 'local') {
-    form.repoUrl = ''
-    form.branch = ''
-  } else {
-    form.localPath = ''
-  }
-}
-
-// 只保留适用于当前语言的分析器，空 languages 表示与语言无关
-const languageAnalyzers = computed(() =>
-  analyzers.value.filter(
-    (a) => a.languages.length === 0 || a.languages.includes(form.language),
-  ),
-)
-
-// 换语言后清掉不再适用分析器，否则会静默跑出一份零问题报告
-function onLanguageChange(lang: string) {
-  form.analyzers = form.analyzers.filter((name) => {
-    const a = analyzers.value.find((x) => x.name === name)
-    return !a || a.languages.length === 0 || a.languages.includes(lang)
-  })
-  if (lang !== 'go') form.kind = ''
-}
-
-// 用 computed 才能在切换语言后重建
-const rules = computed<FormRules>(() => ({
-  name: [
-    { required: true, message: t('projectsView.validateNameRequired'), trigger: 'blur' },
-    { min: 2, message: t('projectsView.validateNameLength'), trigger: 'blur' },
-  ],
-  localPath: [
-    {
-      validator: (_rule, value, callback) => {
-        if (form.sourceType === 'local' && !value) {
-          callback(new Error(t('projectsView.validateSource')))
-          return
-        }
-        callback()
-      },
-      trigger: 'blur',
-    },
-  ],
-  repoUrl: [
-    {
-      validator: (_rule, value, callback) => {
-        if (form.sourceType === 'repo' && !value) {
-          callback(new Error(t('projectsView.validateSource')))
-          return
-        }
-        callback()
-      },
-      trigger: 'blur',
-    },
-  ],
-}))
+const editingProject = ref<ProjectSummary | null>(null)
 
 async function load() {
   loading.value = true
   try {
-    const [list, analyzerList] = await Promise.all([projectApi.list(), systemApi.analyzers()])
+    const [list] = await Promise.all([projectApi.list(), systemStore.fetch()])
     projects.value = list
-    analyzers.value = analyzerList
+    scanStore.syncFromProjects(list)
   } catch (error) {
     reportError(error, t('errors.loadProjects'))
   } finally {
@@ -149,104 +43,22 @@ async function load() {
   }
 }
 
-function openDialog() {
-  step.value = 1
-  dialogOpen.value = true
-  formRef.value?.clearValidate()
-}
-
 function openCreate() {
-  editingId.value = null
-  Object.assign(form, {
-    name: '',
-    description: '',
-    sourceType: 'local',
-    repoUrl: '',
-    branch: '',
-    localPath: '',
-    language: 'go',
-    kind: '',
-    color: '#3b82f6',
-    analyzers: [],
-  })
-  openDialog()
+  editingProject.value = null
+  dialogOpen.value = true
 }
 
 function openEdit(project: ProjectSummary) {
-  editingId.value = project.id
-  Object.assign(form, {
-    name: project.name,
-    description: project.description,
-    sourceType: project.repoUrl ? 'repo' : 'local',
-    repoUrl: project.repoUrl,
-    branch: project.branch,
-    localPath: project.localPath,
-    language: (project.language || 'go') as ProjectLanguage,
-    // 历史数据的 kind 字段里存的是语言，经 projectFramework 归一后视为无框架
-    kind: projectFramework(project.kind),
-    color: project.color || '#3b82f6',
-    analyzers: project.defaultAnalyzers ?? [],
-  })
-  openDialog()
-}
-
-function stepKind(delta: number) {
-  const index = kindOptions.findIndex((option) => option.value === form.kind)
-  const nextIndex = (index + delta + kindOptions.length) % kindOptions.length
-  form.kind = kindOptions[nextIndex].value
-  kindGroup.value?.querySelectorAll<HTMLElement>('.choice')[nextIndex]?.focus()
-}
-
-async function goStep2() {  const field = form.sourceType === 'repo' ? 'repoUrl' : 'localPath'
-  try {
-    await formRef.value?.validateField(['name', field])
-  } catch {
-    return
-  }
-  step.value = 2
-}
-
-async function save() {
-  const valid = await formRef.value?.validate().catch(() => false)
-  if (!valid) return
-
-  saving.value = true
-  try {
-    const isRepo = form.sourceType === 'repo'
-    const payload = {
-      name: form.name.trim(),
-      description: form.description.trim(),
-      // 只提交选中那一侧的来源，另一侧发空串以清掉旧值
-      repoUrl: isRepo ? form.repoUrl.trim() : '',
-      branch: isRepo ? form.branch.trim() || 'main' : '',
-      localPath: isRepo ? '' : form.localPath.trim(),
-      language: form.language,
-      kind: form.kind,
-      color: form.color,
-      analyzers: form.analyzers,
-    }
-
-    if (editingId.value) {
-      await projectApi.update(editingId.value, payload)
-      ElMessage.success(t('projectsView.updated'))
-    } else {
-      await projectApi.create(payload)
-      ElMessage.success(t('projectsView.registered'))
-    }
-    dialogOpen.value = false
-    await load()
-  } catch (error) {
-    reportError(error, t('errors.saveProject'))
-  } finally {
-    saving.value = false
-  }
+  editingProject.value = project
+  dialogOpen.value = true
 }
 
 async function remove(project: ProjectSummary) {
-  const ok = await askConfirm(
-    t('projectsView.deleteTitle'),
-    t('projectsView.deleteBody', { name: project.name }),
-  )
+  const ok = await askConfirm({
+    title: t('projectsView.deleteTitle'),
+    body: t('projectsView.deleteBody', { name: project.name }),
+    warning: t('projectsView.deleteWarning'),
+  })
   if (!ok) return
 
   try {
@@ -479,11 +291,13 @@ async function removeSelected() {
     ? t('projectsView.deleteManyBodyMore', { names: preview, count: names.length })
     : t('projectsView.deleteManyBody', { names: preview })
 
-  const ok = await askConfirm(
-    t('projectsView.deleteManyTitle', { count: names.length }),
+  const ok = await askConfirm({
+    title: t('projectsView.deleteManyTitle', { count: names.length }),
     body,
-    DELETE_CONFIRM_WORD,
-  )
+    warning: t('projectsView.deleteWarning'),
+    confirmWord: DELETE_CONFIRM_WORD,
+    confirmWordHint: t('projectsView.deleteManyConfirmError', { word: DELETE_CONFIRM_WORD }),
+  })
   if (!ok) return
 
   deleting.value = true
@@ -625,425 +439,186 @@ onMounted(load)
         @selection-change="onSelectionChange"
         @sort-change="onSortChange"
       >
-      <el-table-column type="selection" width="40" :selectable="() => true" />
-      <el-table-column
-        :label="t('projectsView.colName')"
-        prop="name"
-        min-width="180"
-        sortable="custom"
-      >
-        <template #default="{ row }">
-          <div class="name-cell">
-            <span class="dot" :style="{ background: row.color || '#3b82f6' }" />
-            <div class="name-text">
-              <router-link :to="{ name: 'project-detail', params: { id: row.id } }" class="name">
-                {{ row.name }}
-              </router-link>
-              <div v-if="row.description" class="muted desc">{{ row.description }}</div>
+        <el-table-column type="selection" width="40" :selectable="() => true" />
+        <el-table-column
+          :label="t('projectsView.colName')"
+          prop="name"
+          min-width="180"
+          sortable="custom"
+        >
+          <template #default="{ row }">
+            <div class="name-cell">
+              <span class="dot" :style="{ background: row.color || '#3b82f6' }" />
+              <div class="name-text">
+                <router-link :to="{ name: 'project-detail', params: { id: row.id } }" class="name">
+                  {{ row.name }}
+                </router-link>
+                <div v-if="row.description" class="muted desc">{{ row.description }}</div>
+              </div>
             </div>
-          </div>
-        </template>
-      </el-table-column>
+          </template>
+        </el-table-column>
 
-      <el-table-column
-        :label="t('projectsView.colLanguage')"
-        prop="language"
-        min-width="108"
-        align="center"
-        sortable="custom"
-      >
-        <template #default="{ row }">
-          <span class="lang-name">{{ languageLabel(row.language) }}</span>
-        </template>
-      </el-table-column>
+        <el-table-column
+          :label="t('projectsView.colLanguage')"
+          prop="language"
+          min-width="108"
+          align="center"
+          sortable="custom"
+        >
+          <template #default="{ row }">
+            <span class="lang-name">{{ languageLabel(row.language) }}</span>
+          </template>
+        </el-table-column>
 
-      <el-table-column
-        :label="t('projectsView.colSource')"
-        prop="source"
-        min-width="160"
-        sortable="custom"
-      >
-        <template #default="{ row }">
-          <span class="mono source" :title="row.localPath || row.repoUrl">
-            {{ row.localPath || row.repoUrl || t('common.none') }}
-          </span>
-        </template>
-      </el-table-column>
-
-      <el-table-column
-        :label="t('projectsView.colScore')"
-        prop="score"
-        min-width="96"
-        align="center"
-        sortable="custom"
-      >
-        <template #default="{ row }">
-          <span v-if="row.latest" :class="scoreClass(row.latest.score)" class="score">
-            {{ row.latest.score.toFixed(1) }}
-          </span>
-          <span v-else class="muted">{{ t('common.none') }}</span>
-        </template>
-      </el-table-column>
-
-      <el-table-column
-        :label="t('projectsView.colGate')"
-        prop="gate"
-        min-width="100"
-        align="center"
-        sortable="custom"
-      >
-        <template #default="{ row }">
-          <el-tag
-            v-if="row.latest?.gateStatus"
-            :type="statusTagType(row.latest.gateStatus)"
-            size="small"
-            effect="plain"
-          >
-            {{ t(`gate.${row.latest.gateStatus}`) }}
-          </el-tag>
-          <el-tag
-            v-else-if="row.latest"
-            :type="statusTagType(row.latest.status)"
-            size="small"
-            effect="plain"
-          >
-            {{ t(`status.${row.latest.status}`) }}
-          </el-tag>
-          <span v-else class="muted">{{ t('common.none') }}</span>
-        </template>
-      </el-table-column>
-
-      <el-table-column
-        :label="t('projectsView.colIssues')"
-        prop="issues"
-        min-width="100"
-        align="center"
-        sortable="custom"
-      >
-        <template #default="{ row }">
-          <span v-if="row.latest">{{ row.latest.totalIssues }}</span>
-          <span v-else class="muted">{{ t('common.none') }}</span>
-        </template>
-      </el-table-column>
-
-      <el-table-column
-        :label="t('projectsView.colLastScan')"
-        prop="lastScan"
-        min-width="110"
-        align="center"
-        sortable="custom"
-      >
-        <template #default="{ row }">
-          <el-tooltip v-if="isScanning(row)" placement="top" :show-after="200">
-            <template #content>
-              {{ scanStageText(row) }}
-            </template>
-            <span class="scan-dots" role="status" :aria-label="scanStageText(row)">
-              <span /><span /><span />
+        <el-table-column
+          :label="t('projectsView.colSource')"
+          prop="source"
+          min-width="160"
+          sortable="custom"
+        >
+          <template #default="{ row }">
+            <span class="mono source" :title="row.localPath || row.repoUrl">
+              {{ row.localPath || row.repoUrl || t('common.none') }}
             </span>
-          </el-tooltip>
-          <span v-else-if="row.lastFailed && !row.latest" class="scan-failed">
-            {{ t('projectsView.scanFailed') }}
-          </span>
-          <span v-else class="muted">
-            {{ row.latest ? formatRelative(row.latest.createdAt) : t('common.never') }}
-          </span>
-        </template>
-      </el-table-column>
+          </template>
+        </el-table-column>
 
-      <el-table-column :label="t('issue.colActions')" width="104" header-align="center">
-        <template #default="{ row }">
-          <div class="actions">
-            <el-button
-              v-if="isScanning(row)"
+        <el-table-column
+          :label="t('projectsView.colScore')"
+          prop="score"
+          min-width="96"
+          align="center"
+          sortable="custom"
+        >
+          <template #default="{ row }">
+            <span v-if="row.latest" :class="scoreClass(row.latest.score)" class="score">
+              {{ row.latest.score.toFixed(1) }}
+            </span>
+            <span v-else class="muted">{{ t('common.none') }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column
+          :label="t('projectsView.colGate')"
+          prop="gate"
+          min-width="100"
+          align="center"
+          sortable="custom"
+        >
+          <template #default="{ row }">
+            <el-tag
+              v-if="row.latest?.gateStatus"
+              :type="statusTagType(row.latest.gateStatus)"
               size="small"
-              text
-              :icon="'Close'"
-              :loading="cancelLocked(row)"
-              :disabled="cancelLocked(row)"
-              @click.stop="cancelScan(row)"
+              effect="plain"
             >
-              {{ cancelLocked(row) ? t('project.canceling') : t('common.cancel') }}
-            </el-button>
-            <el-button
-              v-else
+              {{ t(`gate.${row.latest.gateStatus}`) }}
+            </el-tag>
+            <el-tag
+              v-else-if="row.latest"
+              :type="statusTagType(row.latest.status)"
               size="small"
-              text
-              :icon="'Refresh'"
-              class="scan-btn"
-              @click.stop="scan(row)"
+              effect="plain"
             >
-              {{ t('common.scan') }}
-            </el-button>
-            <div class="actions-secondary">
+              {{ t(`status.${row.latest.status}`) }}
+            </el-tag>
+            <span v-else class="muted">{{ t('common.none') }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column
+          :label="t('projectsView.colIssues')"
+          prop="issues"
+          min-width="100"
+          align="center"
+          sortable="custom"
+        >
+          <template #default="{ row }">
+            <span v-if="row.latest">{{ row.latest.totalIssues }}</span>
+            <span v-else class="muted">{{ t('common.none') }}</span>
+          </template>
+        </el-table-column>
+
+        <el-table-column
+          :label="t('projectsView.colLastScan')"
+          prop="lastScan"
+          min-width="110"
+          align="center"
+          sortable="custom"
+        >
+          <template #default="{ row }">
+            <el-tooltip v-if="isScanning(row)" placement="top" :show-after="200">
+              <template #content>
+                {{ scanStageText(row) }}
+              </template>
+              <span class="scan-dots" role="status" :aria-label="scanStageText(row)">
+                <span /><span /><span />
+              </span>
+            </el-tooltip>
+            <span v-else-if="row.lastFailed && !row.latest" class="scan-failed">
+              {{ t('projectsView.scanFailed') }}
+            </span>
+            <span v-else class="muted">
+              {{ row.latest ? formatRelative(row.latest.createdAt) : t('common.never') }}
+            </span>
+          </template>
+        </el-table-column>
+
+        <el-table-column :label="t('issue.colActions')" width="104" header-align="center">
+          <template #default="{ row }">
+            <div class="actions">
               <el-button
+                v-if="isScanning(row)"
                 size="small"
                 text
-                :icon="'Edit'"
-                @click.stop="openEdit(row)"
-                :aria-label="t('common.edit')"
-              />
+                :icon="'Close'"
+                :loading="cancelLocked(row)"
+                :disabled="cancelLocked(row)"
+                @click.stop="cancelScan(row)"
+              >
+                {{ cancelLocked(row) ? t('project.canceling') : t('common.cancel') }}
+              </el-button>
               <el-button
+                v-else
                 size="small"
                 text
-                type="danger"
-                :icon="'Delete'"
-                @click.stop="remove(row)"
-                :aria-label="t('common.delete')"
-              />
+                :icon="'Refresh'"
+                class="scan-btn"
+                @click.stop="scan(row)"
+              >
+                {{ t('common.scan') }}
+              </el-button>
+              <div class="actions-secondary">
+                <el-button
+                  size="small"
+                  text
+                  :icon="'Edit'"
+                  @click.stop="openEdit(row)"
+                  :aria-label="t('common.edit')"
+                />
+                <el-button
+                  size="small"
+                  text
+                  type="danger"
+                  :icon="'Delete'"
+                  @click.stop="remove(row)"
+                  :aria-label="t('common.delete')"
+                />
+              </div>
             </div>
-          </div>
-        </template>
-      </el-table-column>
-    </el-table>
+          </template>
+        </el-table-column>
+      </el-table>
     </div>
 
-    <el-dialog
-      v-model="dialogOpen"
-      :title="editingId ? t('projectsView.editTitle') : t('projectsView.addTitle')"
-      width="560px"
-      :close-on-click-modal="false"
-    >
-      <template #header="{ titleId, titleClass }">
-        <div class="dialog-head">
-          <div class="dialog-head-main">
-            <span :id="titleId" :class="titleClass" class="dialog-title">
-              {{ editingId ? t('projectsView.editTitle') : t('projectsView.addTitle') }}
-            </span>
-            <el-color-picker
-              v-model="form.color"
-              class="accent-picker"
-              :aria-label="t('projectsView.formAccentLabel')"
-            />
-          </div>
-          <button
-            type="button"
-            class="dialog-close"
-            :aria-label="t('common.close')"
-            @click="dialogOpen = false"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-      </template>
+    <ProjectFormDialog
+      v-model:open="dialogOpen"
+      :project="editingProject"
+      @saved="load"
+    />
 
-      <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
-        <div class="steps">
-          <div class="step" :class="{ on: step === 1, done: step > 1 }">
-            <span class="step-num">1</span>{{ t('projectsView.stepSource') }}
-          </div>
-          <div class="step" :class="{ on: step === 2 }">
-            <span class="step-num">2</span>{{ t('projectsView.stepStack') }}
-          </div>
-        </div>
-
-        <div v-show="step === 1" class="pane" :key="'a' + step">
-          <div class="section-head">
-            <span class="section-title">{{ t('projectsView.sectionBasic') }}</span>
-            <span class="section-note">{{ t('projectsView.sectionBasicNote') }}</span>
-          </div>
-
-          <el-form-item :label="t('projectsView.formName')" prop="name">
-            <el-input v-model="form.name" :placeholder="t('projectsView.phName')" />
-          </el-form-item>
-
-          <el-form-item :label="t('projectsView.formDescription')">
-            <el-input
-              v-model="form.description"
-              type="textarea"
-              :rows="2"
-              :placeholder="t('projectsView.phOptional')"
-            />
-          </el-form-item>
-
-          <div class="section-head">
-            <span class="section-title">{{ t('projectsView.stepSource') }}</span>
-            <span class="section-note">{{ t('projectsView.sectionSourceNote') }}</span>
-          </div>
-
-          <el-form-item>
-            <el-radio-group v-model="form.sourceType" @change="onSourceChange">
-              <el-radio-button value="local">{{ t('projectsView.sourceLocal') }}</el-radio-button>
-              <el-radio-button value="repo">{{ t('projectsView.sourceRepo') }}</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-
-          <el-form-item
-            v-if="form.sourceType === 'local'"
-            :label="t('projectsView.formLocalPath')"
-            prop="localPath"
-          >
-            <el-input v-model="form.localPath" :placeholder="t('projectsView.phLocalPath')" />
-            <div class="field-hint muted">{{ t('projectsView.hintLocalPath') }}</div>
-          </el-form-item>
-
-          <template v-else>
-            <el-form-item :label="t('projectsView.formRepoUrl')" prop="repoUrl">
-              <el-input v-model="form.repoUrl" :placeholder="t('projectsView.phRepoUrl')" />
-              <div class="field-hint muted">{{ t('projectsView.hintRepoUrl') }}</div>
-            </el-form-item>
-
-            <el-form-item :label="t('projectsView.formBranchOptional')">
-              <el-input
-                v-model="form.branch"
-                :placeholder="t('projectsView.phBranchOptional')"
-              />
-            </el-form-item>
-          </template>
-        </div>
-
-        <div v-show="step === 2" class="pane" :key="'b' + step">
-          <div class="section-head">
-            <span class="section-title">{{ t('projectsView.formLanguage') }}</span>
-            <span class="section-note">{{ t('projectsView.sectionLanguageNote') }}</span>
-          </div>
-
-          <el-form-item>
-            <el-select v-model="form.language" class="full" @change="onLanguageChange">
-              <el-option
-                v-for="lang in languageOptions"
-                :key="lang"
-                :value="lang"
-                :label="t(`projectsView.language_${lang}`)"
-              />
-            </el-select>
-          </el-form-item>
-
-          <transition name="collapse">
-            <el-form-item v-if="form.language === 'go'" :label="t('projectsView.formKind')">
-              <div
-                ref="kindGroup"
-                class="choice-group"
-                role="radiogroup"
-                @keydown.up.prevent="stepKind(-1)"
-                @keydown.down.prevent="stepKind(1)"
-              >
-                <div
-                  v-for="option in kindOptions"
-                  :key="option.value"
-                  class="choice"
-                  :class="{ on: form.kind === option.value }"
-                  role="radio"
-                  :aria-checked="form.kind === option.value"
-                  :tabindex="form.kind === option.value ? 0 : -1"
-                  @click="form.kind = option.value"
-                  @keydown.enter="form.kind = option.value"
-                  @keydown.space.prevent="form.kind = option.value"
-                >
-                  <span class="choice-radio" />
-                  <div class="choice-body">
-                    <div class="choice-title">{{ t(`projectsView.${option.title}`) }}</div>
-                    <div class="choice-sub">{{ t(`projectsView.${option.note}`) }}</div>
-                  </div>
-                </div>
-              </div>
-            </el-form-item>
-          </transition>
-
-          <div class="section-head">
-            <span class="section-title">{{ t('projectsView.formAnalyzers') }}</span>
-            <span class="section-note">{{ t('projectsView.hintAnalyzers') }}</span>
-          </div>
-
-          <el-form-item>
-            <el-select
-              v-model="form.analyzers"
-              multiple
-              :placeholder="t('projectsView.phAnalyzers')"
-              class="full"
-            >
-              <el-option
-                v-for="analyzer in languageAnalyzers"
-                :key="analyzer.name"
-                :value="analyzer.name"
-                :label="analyzer.name"
-                :disabled="!analyzer.ready"
-              >
-                <span class="option">
-                  <span>{{ analyzer.name }}</span>
-                  <span v-if="!analyzer.ready" class="muted option-note">
-                    {{ t('projectsView.needsTools', { tools: (analyzer.missingTools ?? []).join(', ') }) }}
-                  </span>
-                  <span v-else class="muted option-note">{{ analyzer.category }}</span>
-                </span>
-              </el-option>
-            </el-select>
-          </el-form-item>
-        </div>
-      </el-form>
-
-      <template #footer>
-        <el-button v-if="step === 1" @click="dialogOpen = false">{{ t('common.cancel') }}</el-button>
-        <el-button v-else @click="step = 1">{{ t('projectsView.prevStep') }}</el-button>
-        <el-button v-if="step === 1" type="primary" @click="goStep2">
-          {{ t('projectsView.nextStep') }}
-        </el-button>
-        <el-button v-else type="primary" :loading="saving" @click="save">
-          {{ editingId ? t('common.save') : t('projectsView.addProject') }}
-        </el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog
-      v-model="confirmOpen"
-      width="420px"
-      class="confirm-dialog"
-      :close-on-click-modal="false"
-      @closed="settleConfirm(false)"
-    >
-      <template #header="{ titleId, titleClass }">
-        <div class="dialog-head">
-          <span :id="titleId" :class="titleClass" class="dialog-title">{{ confirmTitle }}</span>
-          <button
-            type="button"
-            class="dialog-close"
-            :aria-label="t('common.close')"
-            @click="settleConfirm(false)"
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-      </template>
-
-      <aside class="confirm-notice">
-        <span class="confirm-notice-mark" aria-hidden="true">
-          <svg viewBox="0 0 16 16" width="15" height="15">
-            <path d="M8 1.8 15 14H1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-            <path d="M8 6.2v3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-            <circle cx="8" cy="11.7" r="0.95" fill="currentColor" />
-          </svg>
-        </span>
-        <span class="confirm-notice-text">{{ t('projectsView.deleteWarning') }}</span>
-      </aside>
-
-      <p class="confirm-body">{{ confirmBody }}</p>
-
-      <div v-if="confirmWord" class="confirm-word">
-        <el-input
-          v-model="confirmTyped"
-          :placeholder="confirmWord"
-          @keyup.enter="confirmTyped === confirmWord && settleConfirm(true)"
-        />
-        <div class="field-hint muted">
-          {{ t('projectsView.deleteManyConfirmError', { word: confirmWord }) }}
-        </div>
-      </div>
-
-      <template #footer>
-        <el-button @click="settleConfirm(false)">{{ t('common.cancel') }}</el-button>
-        <el-button
-          type="primary"
-          :disabled="!!confirmWord && confirmTyped !== confirmWord"
-          @click="settleConfirm(true)"
-        >
-          {{ t('common.delete') }}
-        </el-button>
-      </template>
-    </el-dialog>
+    <ConfirmDialog :state="confirmState" @settle="settleConfirm" />
   </div>
 </template>
 
@@ -1141,377 +716,6 @@ onMounted(load)
 .score {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-}
-
-.full {
-  width: 100%;
-}
-
-:deep(.el-form-item__content) {
-  column-gap: 8px;
-}
-
-:deep(.el-color-picker__color-inner) {
-  border-radius: 6px;
-}
-
-.field-hint {
-  font-size: 12px;
-  line-height: 1.5;
-  margin-top: 7px;
-}
-
-.option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-sm);
-}
-
-.option-note {
-  font-size: 11px;
-}
-
-.section-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 18px;
-}
-
-.section-title {
-  flex: none;
-  white-space: nowrap;
-  font-size: 15px;
-  font-weight: 640;
-  color: var(--text);
-}
-
-.section-note {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.pane {
-  animation: pane-in 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-@keyframes pane-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-.steps {
-  display: flex;
-  gap: 28px;
-  margin-bottom: 20px;
-  padding-bottom: 22px;
-  border-bottom: 1px solid var(--border);
-}
-
-.collapse-enter-active,
-.collapse-leave-active {
-  overflow: hidden;
-  transition:
-    max-height 0.22s cubic-bezier(0.4, 0, 0.2, 1),
-    margin 0.22s cubic-bezier(0.4, 0, 0.2, 1),
-    opacity 0.16s var(--ease-out);
-}
-
-.collapse-enter-from,
-.collapse-leave-to {
-  max-height: 0 !important;
-  margin-bottom: 0 !important;
-  opacity: 0;
-}
-
-.collapse-enter-to,
-.collapse-leave-from {
-  max-height: 260px;
-}
-
-.step {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-  color: var(--text-soft);
-  transition: color 0.15s var(--ease-out);
-}
-
-.step.on {
-  color: var(--text);
-  font-weight: 600;
-}
-
-.step.done {
-  color: var(--text-muted);
-}
-
-.step-num {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  font-weight: 600;
-  transition:
-    background 0.15s var(--ease-out),
-    border-color 0.15s var(--ease-out),
-    color 0.15s var(--ease-out);
-}
-
-.step.on .step-num,
-.step.done .step-num {
-  background: var(--text);
-  color: var(--bg);
-  border-color: var(--text);
-}
-
-.dialog-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.dialog-head-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1;
-  min-width: 0;
-}
-
-.dialog-title {
-  line-height: 1.2;
-}
-
-.dialog-close {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  cursor: pointer;
-  color: var(--text-muted);
-  padding: 0;
-  margin-left: auto;
-  transition:
-    background 0.15s var(--ease-out),
-    color 0.15s var(--ease-out);
-}
-
-.dialog-close:hover {
-  background: var(--bg-sunken);
-  color: var(--text);
-}
-
-.dialog-close svg {
-  width: 18px;
-  height: 18px;
-}
-
-.confirm-notice {
-  display: flex;
-  gap: 10px;
-  padding: 12px 14px;
-  margin-bottom: 16px;
-  border-radius: var(--r-md);
-  background: var(--danger-bg);
-}
-
-.confirm-notice-mark {
-  flex: none;
-  margin-top: 1px;
-  color: var(--danger);
-}
-
-.confirm-notice-text {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--text-body);
-}
-
-.confirm-body {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--text-body);
-}
-
-.confirm-word {
-  margin-top: 16px;
-}
-
-.confirm-dialog :deep(.el-dialog__body) {
-  padding: 20px 28px 0;
-}
-
-.confirm-dialog :deep(.el-dialog__footer) {
-  padding: 20px 28px 26px;
-}
-
-:deep(.el-dialog__headerbtn) {
-  display: none;
-}
-
-:deep(.el-dialog__header) {
-  padding: 26px 28px 0;
-  margin-right: 0;
-}
-
-:deep(.el-dialog__body) {
-  padding: 26px 28px;
-}
-
-:deep(.el-dialog__footer) {
-  padding: 20px 28px;
-}
-
-:deep(.el-overlay-dialog) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-:deep(.el-dialog) {
-  margin-top: 0;
-  transition:
-    height 0.22s cubic-bezier(0.4, 0, 0.2, 1),
-    margin 0.22s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-:deep(.el-dialog .el-form-item) {
-  --el-form-item-margin-bottom: 16px;
-}
-
-:deep(.el-dialog .el-form-item__label) {
-  margin-bottom: 8px;
-  line-height: 1.4;
-  height: auto;
-}
-
-:deep(.el-dialog .el-input__wrapper),
-:deep(.el-dialog .el-select__wrapper) {
-  min-height: 42px;
-  padding: 0 13px;
-  border-radius: var(--r-sm);
-}
-
-:deep(.el-dialog .el-input__inner) {
-  font-size: 14px;
-}
-
-:deep(.el-dialog .el-textarea__inner) {
-  min-height: 72px;
-  padding: 11px 13px;
-  border-radius: var(--r-sm);
-  font-size: 14px;
-}
-
-:deep(.el-dialog .el-button) {
-  height: 40px;
-  padding: 0 24px;
-  border-radius: var(--r-pill);
-}
-
-.accent-picker {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  align-self: center;
-}
-
-:deep(.accent-picker .el-color-picker__trigger) {
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border-radius: 50%;
-  border-color: var(--card-line);
-}
-
-:deep(.accent-picker .el-color-picker__color) {
-  border-radius: 50%;
-  border: 0;
-}
-
-:deep(.accent-picker .el-color-picker__color-inner) {
-  border-radius: 50%;
-}
-
-.choice-group {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-}
-
-.choice {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 14px 16px;
-  border: 1px solid var(--card-line);
-  border-radius: var(--r-md);
-  cursor: pointer;
-  margin-bottom: 10px;
-  transition:
-    border-color 0.15s var(--ease-out),
-    background 0.15s var(--ease-out);
-}
-
-.choice-group .choice:last-child {
-  margin-bottom: 0;
-}
-
-.choice:hover {
-  border-color: var(--text);
-}
-
-.choice.on {
-  border-color: var(--text);
-  background: var(--bg-sunken);
-}
-
-.choice-radio {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  border: 1.5px solid var(--line-strong);
-  flex: none;
-  transition: border-color 0.15s var(--ease-out);
-}
-
-.choice.on .choice-radio {
-  border-color: var(--text);
-  border-width: 4px;
-}
-
-.choice-body {
-  flex: 1;
-  min-width: 0;
-}
-
-.choice-title {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.choice-sub {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-top: 2px;
 }
 
 .actions {

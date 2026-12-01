@@ -10,12 +10,12 @@ import type { Issue, IssueStats, Severity } from '@/api/types'
 import { SEVERITY_ORDER, severityClass, truncate } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
 import { localizeIssueText } from '@/locales/ruleText'
-import FixSuggestion from '@/components/FixSuggestion.vue'
+import IssueDetailDrawer from '@/components/issue/IssueDetailDrawer.vue'
 
 const router = useRouter()
 const { t } = useI18n()
 
-const { severityLabel, statusLabel, formatDate } = useFormat()
+const { severityLabel, statusLabel, originHint } = useFormat()
 
 const props = defineProps<{
   analysisId: string
@@ -182,15 +182,6 @@ function filterByFile() {
 /** 问题是否带有修改前后对照 */
 function hasFix(issue: Issue): boolean {
   return Boolean(issue.fix?.before || issue.fix?.after)
-}
-
-// 传递依赖附完整链路
-function originHint(issue: Issue): string {
-  const path = issue.dependencyPath ?? []
-  if (issue.origin === 'transitive' && path.length > 1) {
-    return t('issue.originTransitiveHint', { path: path.join(' > ') })
-  }
-  return t(`issue.originHint_${issue.origin}`)
 }
 
 // 用 computed 而非在 load() 中改写，切换语言时表格才能随之重绘
@@ -448,140 +439,16 @@ defineExpose({ reload: load })
       background
     />
 
-    <el-drawer
-      v-model="drawerOpen"
-      size="640px"
-      :with-header="false"
-      direction="rtl"
-      append-to-body
-      :lock-scroll="true"
-      class="issue-drawer"
-    >
-      <div v-if="displaySelected" class="detail">
-        <div class="detail-head">
-          <el-button
-            class="back-btn"
-            text
-            :icon="'ArrowLeft'"
-            :aria-label="t('common.back')"
-            @click="drawerOpen = false"
-          />
-          <span :class="severityClass(displaySelected.severity)">
-            {{ severityLabel(displaySelected.severity) }}
-          </span>
-          <span class="rule">{{ displaySelected.rule }}</span>
-          <el-tag size="small" effect="plain">{{ displaySelected.analyzer }}</el-tag>
-          <!-- 抽屉是读者做修复决策的入口，没有来源标签会被读成「现在就修」 -->
-          <el-tag
-            v-if="displaySelected.origin"
-            size="small"
-            effect="plain"
-            :type="displaySelected.origin === 'direct' ? 'warning' : 'info'"
-          >
-            {{ t(`issue.origin_${displaySelected.origin}`) }}
-          </el-tag>
-        </div>
-
-        <h2 class="detail-message">{{ displaySelected.message }}</h2>
-
-        <!-- 完整依赖链路，键盘用户也有 -->
-        <div v-if="displaySelected.origin === 'transitive' && displaySelected.dependencyPath?.length" class="detail-block">
-          <h3 class="block-title">{{ t('issue.dependencyChain') }}</h3>
-          <div class="chain">
-            <template v-for="(link, index) in displaySelected.dependencyPath" :key="index">
-              <span v-if="index > 0" class="chain-arrow">›</span>
-              <code class="mono chain-link">{{ link }}</code>
-            </template>
-          </div>
-        </div>
-
-        <div v-if="displaySelected.advice" class="detail-block">
-          <h3 class="block-title">{{ t('issue.whyThisMatters') }}</h3>
-          <p class="advice-text detail-box">{{ displaySelected.advice }}</p>
-        </div>
-
-        <FixSuggestion v-if="displaySelected.fix" :fix="displaySelected.fix" />
-
-        <div class="detail-block">
-          <h3 class="block-title">{{ t('issue.location') }}</h3>
-          <div class="location-row">
-            <code class="mono">
-              {{ displaySelected.file || t('common.projectWide') }}<template v-if="displaySelected.line">:{{ displaySelected.line }}</template>
-            </code>
-            <el-button
-              v-if="displaySelected.file"
-              size="small"
-              text
-              :icon="'CopyDocument'"
-              @click="copyLocation(displaySelected)"
-            >
-              {{ t('common.copy') }}
-            </el-button>
-          </div>
-        </div>
-
-        <div v-if="displaySelected.code" class="detail-block">
-          <h3 class="block-title">{{ t('issue.source') }}</h3>
-          <pre class="code mono">{{ displaySelected.code }}</pre>
-        </div>
-
-        <div class="detail-block">
-          <h3 class="block-title">{{ t('issue.details') }}</h3>
-          <div class="detail-box">
-            <dl class="meta">
-              <dt>{{ t('issue.detected') }}</dt>
-              <dd>{{ formatDate(displaySelected.createdAt) }}</dd>
-              <dt>{{ t('issue.statusLabel') }}</dt>
-              <dd>{{ statusLabel(displaySelected.status) }}</dd>
-              <dt>{{ t('issue.fingerprint') }}</dt>
-              <dd class="mono">{{ displaySelected.fingerprint }}</dd>
-            </dl>
-          </div>
-          <p class="muted footnote">{{ t('issue.fingerprintNote') }}</p>
-        </div>
-
-        <div v-if="sameRuleCount > 0 || displaySelected.file" class="detail-block">
-          <h3 class="block-title">{{ t('issue.related') }}</h3>
-          <div class="related detail-box">
-            <button v-if="sameRuleCount > 0" type="button" class="related-link" @click="filterByRule">
-              {{ t('issue.sameRule', { count: sameRuleCount, rule: displaySelected.rule }) }}
-            </button>
-            <button v-if="displaySelected.file" type="button" class="related-link" @click="filterByFile">
-              {{ t('issue.sameFile', { file: displaySelected.file }) }}
-            </button>
-          </div>
-        </div>
-
-        <div class="detail-foot">
-          <a
-            v-if="displaySelected.docUrl"
-            :href="displaySelected.docUrl"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {{ t('issue.ruleDocs') }}
-          </a>
-          <div class="detail-actions">
-            <el-button v-if="displaySelected.status === 'open'" @click="ignore(displaySelected)">
-              {{ t('issue.ignore') }}
-            </el-button>
-            <el-button
-              v-if="displaySelected.status === 'open'"
-              @click="setStatus(displaySelected, 'false_positive')"
-            >
-              {{ t('issue.falsePositive') }}
-            </el-button>
-            <el-button
-              v-if="displaySelected.status !== 'open'"
-              type="primary"
-              @click="setStatus(displaySelected, 'open')"
-            >
-              {{ t('issue.reopen') }}
-            </el-button>
-          </div>
-        </div>
-      </div>
-    </el-drawer>
+    <IssueDetailDrawer
+      v-model:open="drawerOpen"
+      :issue="displaySelected"
+      :same-rule-count="sameRuleCount"
+      @filter-rule="filterByRule"
+      @filter-file="filterByFile"
+      @copy-location="copyLocation"
+      @ignore="ignore"
+      @set-status="setStatus"
+    />
   </div>
 </template>
 
@@ -681,25 +548,6 @@ defineExpose({ reload: load })
   margin-bottom: var(--s-sm);
 }
 
-.chain {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.chain-link {
-  font-size: 12px;
-  padding: 2px 7px;
-  border-radius: var(--r-sm);
-  background: var(--surface-card);
-}
-
-.chain-arrow {
-  color: var(--text-soft);
-  font-size: 13px;
-}
-
 .origin-badge {
   display: inline-block;
   margin-right: 6px;
@@ -732,156 +580,5 @@ defineExpose({ reload: load })
 .pager {
   align-self: flex-end;
   margin-top: 4px;
-}
-
-.detail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-lg);
-  /* 撑满抽屉高度，操作栏才能被 margin-top: auto 推到底部 */
-  min-height: 100%;
-  box-sizing: border-box;
-  padding: var(--s-xl) var(--s-lg) var(--s-lg);
-}
-
-.detail-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s-xs);
-  flex-wrap: wrap;
-}
-
-/* 贴住内容左缘，抵消 el-button 自带的内边距，标签才和下方各区块对齐 */
-.back-btn {
-  margin-left: calc(-1 * var(--s-xs));
-  padding: 4px;
-}
-
-.rule {
-  font-weight: 600;
-}
-
-.detail-message {
-  font-size: 17px;
-  line-height: 1.45;
-  margin: 0;
-}
-
-.detail-block {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-xxs);
-}
-
-/* 小标题是给扫读用的路标，比正文略小但要有分量，否则在宽抽屉里读起来像脚注 */
-.block-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  margin: 0;
-}
-
-.advice-text {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.65;
-  color: var(--text);
-}
-
-.detail-box {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  padding: var(--s-sm);
-}
-
-.location-row {
-  display: flex;
-  align-items: center;
-  gap: var(--s-xs);
-  justify-content: space-between;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  padding: 8px 10px;
-}
-
-.location-row code {
-  word-break: break-all;
-}
-.code {
-  margin: 0;
-  padding: var(--s-sm);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  overflow-x: auto;
-  white-space: pre;
-  line-height: 1.5;
-}
-
-.meta {
-  display: grid;
-  grid-template-columns: 110px 1fr;
-  gap: 4px 12px;
-  margin: 0;
-  font-size: 13px;
-}
-
-.meta dt {
-  color: var(--text-muted);
-}
-
-.meta dd {
-  margin: 0;
-  word-break: break-all;
-}
-
-.footnote {
-  font-size: 12px;
-  margin: 4px 0 0;
-}
-
-.related {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-xxs);
-  align-items: flex-start;
-}
-
-/* 用 button 而非 a：它触发的是列表筛选，不导航，键盘也应当直接可聚焦 */
-.related-link {
-  font: var(--t-body-sm);
-  color: var(--accent);
-  background: none;
-  border: 0;
-  padding: 2px 0;
-  cursor: pointer;
-  text-align: left;
-  transition: color 0.2s var(--ease-out);
-}
-
-.related-link:hover {
-  text-decoration: underline;
-}
-
-/* 贴底：内容区撑满后，操作栏被推到抽屉下沿，不受内容多少影响 */
-.detail-foot {
-  display: flex;
-  align-items: center;
-  gap: var(--s-sm);
-  flex-wrap: wrap;
-  margin-top: auto;
-  padding-top: var(--s-md);
-  border-top: 1px solid var(--border);
-}
-
-.detail-actions {
-  display: flex;
-  gap: var(--s-xs);
-  flex-wrap: wrap;
-  margin-left: auto;
 }
 </style>

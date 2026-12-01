@@ -15,7 +15,7 @@ const props = defineProps<{ id: string }>()
 const router = useRouter()
 const { t } = useI18n()
 
-const { severityLabel, statusLabel, formatDate } = useFormat()
+const { severityLabel, statusLabel, formatDate, originHint } = useFormat()
 
 const loading = ref(true)
 const issue = ref<Issue | null>(null)
@@ -28,15 +28,6 @@ const location = computed(() => {
   if (!issue.value?.file) return ''
   return issue.value.line ? `${issue.value.file}:${issue.value.line}` : issue.value.file
 })
-
-// 独立页面不经过 IssueTable，这里自带一份
-function originHint(target: Issue): string {
-  const path = target.dependencyPath ?? []
-  if (target.origin === 'transitive' && path.length > 1) {
-    return t('issue.originTransitiveHint', { path: path.join(' > ') })
-  }
-  return t(`issue.originHint_${target.origin}`)
-}
 
 async function load() {
   loading.value = true

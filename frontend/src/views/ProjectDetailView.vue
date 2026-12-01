@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 项目详情：运行中的扫描用轮询刷新，比 WebSocket 更简单可靠
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+// 项目详情：运行中的扫描优先经共享 SSE 实时刷新，仅在 SSE 未连通时回退低频轮询
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -14,25 +14,27 @@ import type {
   QualityGate,
   TrendPoint,
 } from '@/api/types'
-import { formatDuration, formatPercent, scoreClass, statusTagType } from '@/api/format'
+import { formatPercent, scoreClass } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
+import { useScanEvents } from '@/composables/useScanEvents'
+import { useScanStore } from '@/stores/scan'
 import { restartReveal } from '@/directives/reveal'
-import { localizeAnalyzerSummary } from '@/locales/analyzerText'
-import { resolveToolInstallGuide, type ResolvedToolGuide } from '@/data/toolGuides'
-import CodeBlock from '@/components/CodeBlock.vue'
 import IssueTable from '@/components/IssueTable.vue'
-import SeverityBar from '@/components/SeverityBar.vue'
 import StatTile from '@/components/StatTile.vue'
-
-const TrendChart = defineAsyncComponent(() => import('@/components/TrendChart.vue'))
+import ProjectGateSettingsTab from '@/components/project/ProjectGateSettingsTab.vue'
+import ProjectHistoryTab from '@/components/project/ProjectHistoryTab.vue'
+import ProjectMetricsTab from '@/components/project/ProjectMetricsTab.vue'
+import ProjectOverviewTab from '@/components/project/ProjectOverviewTab.vue'
+import ProjectPreflightDialog from '@/components/project/ProjectPreflightDialog.vue'
 
 const props = defineProps<{ id: string }>()
 
 const router = useRouter()
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 
-const { formatDate, formatRelative, languageLabel, triggerLabel } = useFormat()
+const { formatRelative, languageLabel } = useFormat()
+const scanStore = useScanStore()
 
 const loading = ref(true)
 const scanning = ref(false)
@@ -71,16 +73,6 @@ watch(activeTab, async (name) => {
 
 // 跳过列表默认收起
 const skipsOpen = ref(false)
-
-const gateForm = reactive({
-  minScore: 70,
-  maxCritical: 0,
-  maxHigh: 0,
-  maxComplexity: 20,
-  minCoverage: 0,
-  failOnWarning: false,
-  enabled: true,
-})
 const savingGate = ref(false)
 
 const project = computed(() => overview.value?.project ?? null)
@@ -97,17 +89,12 @@ const history = computed(() => overview.value?.history ?? [])
 const trend = computed<TrendPoint[]>(() => overview.value?.trend ?? [])
 const metrics = computed(() => latest.value?.metrics ?? null)
 
-/** 界面只列前 8 个重复块，这里算出没显示的部分，含后端在 20 条处的截断 */
-const DUPLICATE_SHOWN = 8
-
 /** 检出的重复块总数，优先用后端给的完整计数 */
 const duplicateTotal = computed(() => {
   const m = metrics.value
   if (!m) return 0
   return m.duplicateBlockTotal ?? m.duplicateBlocks?.length ?? 0
 })
-
-const hiddenDuplicateCount = computed(() => Math.max(0, duplicateTotal.value - DUPLICATE_SHOWN))
 
 /** 最新一次分析处于 pending 或 running 时，扫描尚未结束 */
 const inFlightAnalysis = computed(() => {
@@ -126,11 +113,6 @@ const canceling = computed(() => inFlightAnalysis.value?.status === 'canceling')
 /** 正在导出报告的扫描 id，用于只在该行显示加载状态 */
 const exportingId = ref('')
 
-/** 扫描是否仍在进行（pending 或 running） */
-function isRunning(status: string): boolean {
-  return status === 'pending' || status === 'running'
-}
-
 // 支持按任意一次历史扫描导出，而不仅是最新一次
 async function exportReport(row: Analysis, format: ReportFormat = 'html') {
   if (!project.value || exportingId.value) return
@@ -144,13 +126,6 @@ async function exportReport(row: Analysis, format: ReportFormat = 'html') {
   }
 }
 
-/** 历史行「不完整」标记的 tooltip 文案 */
-function incompleteTooltip(row: Analysis): string {
-  const names = row.failedAnalyzers ?? []
-  if (!names.length) return t('project.incompleteTag')
-  return t('project.incompleteTooltip', { analyzers: names.join(', ') })
-}
-
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let pollAttempts = 0
 
@@ -162,20 +137,10 @@ async function load(showSpinner = true) {
   try {
     const data = await projectApi.overview(props.id)
     overview.value = data
+    scanStore.syncProject(props.id, inFlightAnalysis.value)
 
     if (data.latest) {
       stats.value = await analysisApi.stats(data.latest.id)
-    }
-    if (data.gate) {
-      Object.assign(gateForm, {
-        minScore: data.gate.minScore,
-        maxCritical: data.gate.maxCritical,
-        maxHigh: data.gate.maxHigh,
-        maxComplexity: data.gate.maxComplexity,
-        minCoverage: data.gate.minCoverage,
-        failOnWarning: data.gate.failOnWarning,
-        enabled: data.gate.enabled,
-      })
     }
   } catch (error) {
     reportError(error, t('errors.loadProject'))
@@ -184,26 +149,51 @@ async function load(showSpinner = true) {
   }
 }
 
-// 扫描期间轮询，约 3 分钟后放弃
+// SSE 未连通时的兜底轮询，约 3 分钟后放弃
 function schedulePoll() {
   clearTimeout(pollTimer)
-  if (!inFlight.value || pollAttempts > 90) return
+  if (scanConnected.value || !inFlight.value || pollAttempts > 90) return
 
   pollAttempts++
   pollTimer = setTimeout(async () => {
     await load(false)
-    if (inFlight.value) schedulePoll()
+    if (!scanConnected.value && inFlight.value) schedulePoll()
     else pollAttempts = 0
   }, 2000)
 }
 
-watch(inFlight, (running) => {
-  if (running) {
+// 优先通过共享 SSE 实时推进当前项目的扫描进度，结束或重连时再拉全量数据
+const { connected: scanConnected } = useScanEvents(
+  (ev) => {
+    if (ev.projectId !== props.id) return
+    if (ev.type === 'finished') {
+      cancelPending.value = false
+      void load(false)
+      return
+    }
+    const active = inFlightAnalysis.value
+    if (active && (!ev.analysisId || active.id === ev.analysisId)) {
+      if (active.status !== 'canceling') active.status = ev.status
+      active.progress = ev.progress
+      active.stage = ev.stage
+      return
+    }
+    // 详情页尚未看到本次扫描记录（例如从另一处刚触发），补拉一次概览
+    if (!loading.value) void load(false)
+  },
+  () => {
+    if (!loading.value) void load(false)
+  },
+)
+
+watch([inFlight, scanConnected], ([running, connected]) => {
+  if (running && !connected) {
     pollAttempts = 0
     schedulePoll()
     return
   }
   clearTimeout(pollTimer)
+  pollAttempts = 0
 })
 
 watch(
@@ -255,7 +245,6 @@ async function runScan() {
   }
 }
 
-/** 清掉某个项目的取消中标记与兜底计时器 */
 /** 中止正在进行的扫描，与项目列表页同一个接口 */
 async function cancelRunning() {
   const id = inFlightAnalysis.value?.id
@@ -280,51 +269,16 @@ function scanAnyway() {
   void runScan()
 }
 
-// 使用目录中的短标签。目录缺少条目时返回 undefined，模板据此整句省略
-function blockedSummary(name: string): string | undefined {
-  return localizeAnalyzerSummary(name)
-}
-
-/** 复制安装命令到剪贴板 */
-async function copyCommand(text: string) {
-  try {
-    await navigator.clipboard.writeText(text)
-    ElMessage.success(t('common.copied'))
-  } catch {
-    reportError(null, t('errors.copyFailed'))
-  }
-}
-
-// 按缺失工具名或分析器名解析成对的安装命令、对应说明与公共备注
-function preflightGuide(item: BlockedAnalyzer): ResolvedToolGuide {
-  return resolveToolInstallGuide(
-    [...(item.missingTools ?? []), item.name],
-    item.installHint,
-    t,
-    te,
-  )
-}
-
-// 先转义再替换反引号，顺序不能反
-function renderInlineCode(text: string): string {
-  const escaped = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-  return escaped.replace(/`([^`]+)`/g, '<code>$1</code>')
-}
-
 /** 跳转到系统页的多渠道安装说明区 */
 function openSystemChannels() {
   preflightOpen.value = false
   void router.push({ name: 'system', hash: '#tool-channels' })
 }
 
-async function saveGate() {
+async function saveGate(payload: Partial<QualityGate>) {
   savingGate.value = true
   try {
-    await projectApi.saveGate(props.id, gateForm as Partial<QualityGate>)
+    await projectApi.saveGate(props.id, payload)
     ElMessage.success(t('project.gateSaved'))
     await load(false)
   } catch (error) {
@@ -334,74 +288,9 @@ async function saveGate() {
   }
 }
 
-// 维度名取自翻译目录，权重需与 api/format.ts 中的评分算法保持一致
-const scoreDimensions = computed(() => {
-  const a = latest.value
-  if (!a) return []
-  return [
-    {
-      name: t('quality.security'),
-      weight: 0.3,
-      detail: t('project.hintCriticalError', {
-        critical: a.criticalIssues,
-        errors: a.errorIssues,
-      }),
-    },
-    {
-      name: t('quality.bugs'),
-      weight: 0.3,
-      detail: t('dashboard.issuesCount', a.warningIssues),
-    },
-    {
-      name: t('quality.maintainability'),
-      weight: 0.2,
-      detail: `${formatPercent(metrics.value?.duplication ?? 0)} ${t('project.mDuplication').toLowerCase()}`,
-    },
-    {
-      name: t('quality.complexity'),
-      weight: 0.12,
-      detail: `avg ${(metrics.value?.avgComplexity ?? 0).toFixed(1)}, worst ${metrics.value?.maxComplexity ?? 0}`,
-    },
-    {
-      name: t('quality.coverage'),
-      weight: 0.08,
-      detail: metrics.value?.coverage
-        ? formatPercent(metrics.value.coverage)
-        : t('quality.notMeasured'),
-    },
-  ]
-})
-
-/** 复杂度最高的函数 */
-const complexFunctions = computed(() => metrics.value?.complexFunctions ?? [])
-const longFunctions = computed(() => metrics.value?.longFunctions ?? [])
-
-/** 最大的文件 */
-const largestFiles = computed(() => metrics.value?.largestFiles ?? [])
-
-/** 代码、注释、空行在总行数中的百分比，用于规模卡片的比例条 */
-const mixPercent = computed(() => {
-  const m = metrics.value
-  const total = m ? m.lines : 0
-  if (!m || total <= 0) {
-    return { code: 0, comment: 0, blank: 0 }
-  }
-  const code = (m.codeLines / total) * 100
-  const comment = (m.commentLines / total) * 100
-  return { code, comment, blank: Math.max(0, 100 - code - comment) }
-})
-
-/** 把数值换算成进度条宽度，超出上限时截到 100 */
-function meterWidth(value: number, max: number): number {
-  if (!max || value <= 0) {
-    return 0
-  }
-  return Math.min(100, (value / max) * 100)
-}
-
 onMounted(async () => {
   await load()
-  if (inFlight.value) schedulePoll()
+  if (inFlight.value && !scanConnected.value) schedulePoll()
 })
 
 onBeforeUnmount(() => clearTimeout(pollTimer))
@@ -683,539 +572,44 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
         </el-tab-pane>
 
         <el-tab-pane :label="t('project.tabOverview')" name="overview">
-          <!-- 卡片按 DOM 顺序错峰出现，时序写在 `.stagger-item` 的 CSS 里，
-               不再和 v-reveal 各写一套 transform -->
-          <div data-tab="overview" class="overview triple" v-reveal>
-            <section class="card panel stagger-item" :style="{ '--i': 0 }">
-              <h3 class="section-title">{{ t('project.scoreContribution') }}</h3>
-              <p class="muted sub">{{ t('project.scoreContributionSub') }}</p>
-              <div class="card-scroll">
-                <table class="breakdown">
-                  <thead>
-                    <tr>
-                      <th>{{ t('project.colDimension') }}</th>
-                      <th>{{ t('project.colWeight') }}</th>
-                      <th>{{ t('project.colDetail') }}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="dim in scoreDimensions" :key="dim.name">
-                      <td>{{ dim.name }}</td>
-                      <td>{{ (dim.weight * 100).toFixed(0) }}%</td>
-                      <td class="muted">{{ dim.detail }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <section v-if="stats" class="card panel stagger-item" :style="{ '--i': 1 }">
-              <h3 class="section-title">{{ t('project.issueDistribution') }}</h3>
-              <SeverityBar :counts="stats.bySeverity" legend />
-              <h4 class="sub-title">{{ t('project.byAnalyzer') }}</h4>
-              <!-- 分析器数量随项目增长，列表单独滚动，柱状图保持可见 -->
-              <div class="card-scroll">
-                <ul class="analyzer-list">
-                  <li v-for="(count, name) in stats.byAnalyzer" :key="name">
-                    <span class="mono">{{ name }}</span>
-                    <strong>{{ count }}</strong>
-                  </li>
-                </ul>
-              </div>
-            </section>
-
-            <section
-              v-if="stats?.topRules?.length"
-              class="card panel stagger-item"
-              :style="{ '--i': 2 }"
-            >
-              <h3 class="section-title">{{ t('project.mostFrequentRules') }}</h3>
-              <div class="card-scroll">
-                <table class="breakdown">
-                  <thead>
-                    <tr>
-                      <th>{{ t('issue.colRule') }}</th>
-                      <th>{{ t('issue.colAnalyzer') }}</th>
-                      <th>{{ t('project.colCount') }}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="rule in stats.topRules.slice(0, 12)" :key="`${rule.analyzer}-${rule.rule}`">
-                      <td>{{ rule.rule }}</td>
-                      <td class="muted">{{ rule.analyzer }}</td>
-                      <td>{{ rule.count }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <!-- 两张图的标题由 TrendChart 自带，外层不可再加标题 -->
-            <section class="card panel wide trend-panel stagger-item" :style="{ '--i': 3 }">
-              <Suspense>
-                <TrendChart :trend="trend" :min-score="overview?.gate?.minScore" />
-                <template #fallback><div class="skeleton" /></template>
-              </Suspense>
-            </section>
-          </div>
+          <ProjectOverviewTab
+            :latest="latest"
+            :stats="stats"
+            :trend="trend"
+            :min-score="overview?.gate?.minScore"
+          />
         </el-tab-pane>
 
         <el-tab-pane :label="t('project.tabMetrics')" name="metrics">
-          <el-empty v-if="!metrics || !metrics.files" :description="t('project.noMetrics')" />
-          <div v-else data-tab="metrics" class="overview" v-reveal>
-            <section class="card panel stagger-item" :style="{ '--i': 0 }">
-              <h3 class="section-title">{{ t('project.size') }}</h3>
-              <div class="metric-lead">
-                <div class="metric-lead-main">
-                  <strong>{{ metrics.codeLines.toLocaleString() }}</strong>
-                  <span>{{ t('project.mCodeLines') }}</span>
-                </div>
-                <div class="metric-lead-side">
-                  <div>
-                    <strong>{{ metrics.files.toLocaleString() }}</strong>
-                    <span>{{ t('project.mFiles') }}</span>
-                  </div>
-                  <div>
-                    <strong>{{ metrics.functions.toLocaleString() }}</strong>
-                    <span>{{ t('project.mFunctions') }}</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 代码、注释、空行三段占比，用一条横向比例条呈现总量构成 -->
-              <div class="line-mix">
-                <div class="line-mix-bar" role="img" :aria-label="t('project.mTotalLines')">
-                  <span class="mix-code" :style="{ width: mixPercent.code + '%' }" />
-                  <span class="mix-comment" :style="{ width: mixPercent.comment + '%' }" />
-                  <span class="mix-blank" :style="{ width: mixPercent.blank + '%' }" />
-                </div>
-                <ul class="line-mix-legend">
-                  <li>
-                    <i class="dot dot-code" />
-                    {{ t('project.mCodeLines') }}
-                    <strong>{{ metrics.codeLines.toLocaleString() }}</strong>
-                  </li>
-                  <li>
-                    <i class="dot dot-comment" />
-                    {{ t('project.mCommentLines') }}
-                    <strong>{{ metrics.commentLines.toLocaleString() }}</strong>
-                  </li>
-                  <li>
-                    <i class="dot dot-blank" />
-                    {{ t('project.mBlankLines') }}
-                    <strong>{{ metrics.blankLines.toLocaleString() }}</strong>
-                  </li>
-                </ul>
-              </div>
-
-              <div class="metric-foot">
-                <dl class="kv compact">
-                  <dt>{{ t('project.mTotalLines') }}</dt>
-                  <dd>{{ metrics.lines.toLocaleString() }}</dd>
-                  <dt>{{ t('project.mTestFiles') }}</dt>
-                  <dd>{{ metrics.testFiles.toLocaleString() }}</dd>
-                  <dt>{{ t('project.mTestFunctions') }}</dt>
-                  <dd>{{ metrics.testFunctions.toLocaleString() }}</dd>
-                </dl>
-              </div>
-            </section>
-
-            <section class="card panel stagger-item" :style="{ '--i': 1 }">
-              <h3 class="section-title">{{ t('project.mComplexity') }}</h3>
-              <div class="metric-lead">
-                <div class="metric-lead-main">
-                  <strong>{{ metrics.avgComplexity.toFixed(1) }}</strong>
-                  <span>{{ t('project.mAverage') }}</span>
-                </div>
-                <div class="metric-lead-side">
-                  <div>
-                    <strong>{{ metrics.maxComplexity }}</strong>
-                    <span>{{ t('project.mWorst') }}</span>
-                  </div>
-                  <div>
-                    <strong>{{ formatPercent(metrics.duplication) }}</strong>
-                    <span>{{ t('project.mDuplication') }}</span>
-                  </div>
-                </div>
-              </div>
-
-              <!-- 重复度按 25% 的天花板画条，与评分的可维护性维度同一口径 -->
-              <div class="meter-row">
-                <span class="meter-label">{{ t('project.mDuplication') }}</span>
-                <span class="meter-track">
-                  <span
-                    class="meter-fill"
-                    :class="metrics.duplication > 10 ? 'is-warn' : ''"
-                    :style="{ width: meterWidth(metrics.duplication, 25) + '%' }"
-                  />
-                </span>
-                <span class="meter-value">{{ formatPercent(metrics.duplication) }}</span>
-              </div>
-
-              <div class="meter-row">
-                <span class="meter-label">{{ t('project.mCoverage') }}</span>
-                <span class="meter-track">
-                  <span
-                    class="meter-fill"
-                    :class="metrics.coverage > 0 ? 'is-ok' : ''"
-                    :style="{ width: meterWidth(metrics.coverage, 100) + '%' }"
-                  />
-                </span>
-                <span class="meter-value">
-                  {{ metrics.coverage ? formatPercent(metrics.coverage) : t('quality.notMeasured') }}
-                </span>
-              </div>
-
-              <p v-if="!metrics.coverage" class="muted sub">{{ t('project.coverageNote') }}</p>
-            </section>
-
-            <section v-if="largestFiles.length" class="card panel wide stagger-item" :style="{ '--i': 2 }">
-              <h3 class="section-title">{{ t('project.largestFiles') }}</h3>
-              <p class="muted sub">{{ t('project.largestFilesSub') }}</p>
-              <table class="breakdown">
-                <thead>
-                  <tr>
-                    <th>{{ t('project.colFile') }}</th>
-                    <th>{{ t('project.colLines') }}</th>
-                    <th>{{ t('project.colCode') }}</th>
-                    <th>{{ t('project.colKind') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="f in largestFiles" :key="f.file">
-                    <td class="mono">{{ f.file }}</td>
-                    <td>{{ f.lines.toLocaleString() }}</td>
-                    <td>{{ f.code.toLocaleString() }}</td>
-                    <td>
-                      <el-tag v-if="f.isTest" size="small" effect="plain">
-                        {{ t('project.kindTest') }}
-                      </el-tag>
-                      <span v-else class="muted">{{ t('project.kindSource') }}</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </section>
-
-            <section v-if="complexFunctions.length" class="card panel wide stagger-item" :style="{ '--i': 3 }">
-              <h3 class="section-title">{{ t('project.mostComplex') }}</h3>
-              <table class="breakdown">
-                <thead>
-                  <tr>
-                    <th>{{ t('project.colFunction') }}</th>
-                    <th>{{ t('project.colLocation') }}</th>
-                    <th>{{ t('project.colComplexity') }}</th>
-                    <th>{{ t('project.colLines') }}</th>
-                    <th>{{ t('project.colParams') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="fn in complexFunctions" :key="`${fn.file}:${fn.line}:${fn.name}`">
-                    <td class="mono">{{ fn.receiver ? `${fn.receiver}.` : '' }}{{ fn.name }}</td>
-                    <td class="mono muted">{{ fn.file }}:{{ fn.line }}</td>
-                    <td>{{ fn.complexity }}</td>
-                    <td>{{ fn.length }}</td>
-                    <td>{{ fn.params }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </section>
-
-            <section v-if="longFunctions.length" class="card panel wide stagger-item" :style="{ '--i': 4 }">
-              <h3 class="section-title">{{ t('project.longestFunctions') }}</h3>
-              <table class="breakdown">
-                <thead>
-                  <tr>
-                    <th>{{ t('project.colFunction') }}</th>
-                    <th>{{ t('project.colLocation') }}</th>
-                    <th>{{ t('project.colLines') }}</th>
-                    <th>{{ t('project.colComplexity') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="fn in longFunctions" :key="`${fn.file}:${fn.line}:${fn.name}`">
-                    <td class="mono">{{ fn.receiver ? `${fn.receiver}.` : '' }}{{ fn.name }}</td>
-                    <td class="mono muted">{{ fn.file }}:{{ fn.line }}</td>
-                    <td>{{ fn.length }}</td>
-                    <td>{{ fn.complexity }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </section>
-
-            <section
-              v-if="metrics.duplicateBlocks?.length"
-              class="card panel wide stagger-item"
-              :style="{ '--i': 5 }"
-            >
-              <h3 class="section-title">{{ t('project.duplicatedBlocks') }}</h3>
-              <p class="muted sub">
-                {{ t('project.duplicatedBlocksSub') }}
-              </p>
-              <div v-for="(block, index) in metrics.duplicateBlocks.slice(0, DUPLICATE_SHOWN)" :key="index" class="clone">
-                <div class="clone-head">
-                  <strong>{{ t('project.linesCount', { count: block.lines }) }}</strong>
-                  <span class="muted">{{ (block.files ?? []).join(' · ') }}</span>
-                </div>
-                <CodeBlock class="clone-body" :code="block.snippet" :path="block.files?.[0]" />
-              </div>
-              <!-- 只列前 8 个，其余不展 -->
-              <p v-if="hiddenDuplicateCount > 0" class="muted sub">
-                {{ t('project.duplicatedBlocksMore', { count: hiddenDuplicateCount }) }}
-              </p>
-            </section>
-          </div>
+          <ProjectMetricsTab :metrics="metrics" />
         </el-tab-pane>
 
         <el-tab-pane :label="t('project.tabHistory')" name="history">
-          <div data-tab="history" v-reveal>
-          <section class="card panel stagger-item" :style="{ '--i': 0 }">
-            <el-table
-              :data="history"
-              row-key="id"
-              size="small"
-              :empty-text="t('project.historyEmpty')"
-            >
-              <el-table-column :label="t('project.colStarted')" width="180">
-                <template #default="{ row }">{{ formatDate(row.createdAt) }}</template>
-              </el-table-column>
-              <el-table-column :label="t('project.colStatus')" width="150">
-                <template #default="{ row }">
-                  <el-tag :type="statusTagType(row.status)" size="small" effect="plain">
-                    {{ t(`status.${row.status}`) }}
-                  </el-tag>
-                  <!-- 丢了分析器的运行仍报 success，需要额外标记区分 -->
-                  <el-tooltip
-                    v-if="row.incomplete"
-                    placement="top"
-                    :content="incompleteTooltip(row)"
-                  >
-                    <el-tag type="warning" size="small" effect="plain" class="incomplete-tag">
-                      {{ t('project.incompleteTag') }}
-                    </el-tag>
-                  </el-tooltip>
-                </template>
-              </el-table-column>
-              <el-table-column :label="t('project.colTrigger')" width="92">
-                <template #default="{ row }">{{ triggerLabel(row.trigger) }}</template>
-              </el-table-column>
-              <el-table-column :label="t('project.colScore')" width="88">
-                <template #default="{ row }">
-                  <span :class="scoreClass(row.score)">{{ row.score.toFixed(1) }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column :label="t('project.colIssues')" width="148">
-                <template #default="{ row }">
-                  <span class="counts">
-                    <span class="sev sev-critical">{{ row.criticalIssues }}</span>
-                    <span class="sev sev-error">{{ row.errorIssues }}</span>
-                    <span class="sev sev-warning">{{ row.warningIssues }}</span>
-                    <span class="sev sev-info">{{ row.infoIssues }}</span>
-                  </span>
-                </template>
-              </el-table-column>
-              <!-- 没有 gateStatus 时显示扫描状态 -->
-              <el-table-column :label="t('project.colGate')" width="94">
-                <template #default="{ row }">
-                  <el-tag
-                    v-if="row.gateStatus"
-                    :type="statusTagType(row.gateStatus)"
-                    size="small"
-                    effect="plain"
-                  >
-                    {{ t(`gate.${row.gateStatus}`) }}
-                  </el-tag>
-                  <el-tag v-else :type="statusTagType(row.status)" size="small" effect="plain">
-                    {{ t(`status.${row.status}`) }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column :label="t('project.colDuration')" width="96">
-                <template #default="{ row }">{{ formatDuration(row.durationMs) }}</template>
-              </el-table-column>
-              <el-table-column :label="t('project.colAnalyzers')" min-width="160">
-                <template #default="{ row }">
-                  <!-- 没有分析器时用 info 标签，单显示「—」易被误解为渲染失败 -->
-                  <span v-if="row.analyzers?.length" class="analyzer-tags">
-                    <el-tag
-                      v-for="analyzer in row.analyzers"
-                      :key="analyzer"
-                      size="small"
-                      effect="plain"
-                      class="analyzer-tag"
-                    >
-                      {{ analyzer }}
-                    </el-tag>
-                  </span>
-                  <el-tag v-else size="small" effect="plain" type="info" class="analyzer-tag">
-                    {{ t('project.analyzersNone') }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <!-- 报告是单次扫描的快照，故按行导出 -->
-              <el-table-column :label="t('project.colExport')" width="136" align="right">
-                <template #default="{ row }">
-                  <!-- 运行中的扫描无法导出（结果为半成品），禁用并提示原因 -->
-                  <el-tooltip
-                    :disabled="!isRunning(row.status)"
-                    placement="top"
-                    :content="t('project.exportRunning')"
-                  >
-                    <span>
-                      <!-- split-button：左键直接导出 HTML，右侧为格式菜单 -->
-                      <el-dropdown
-                        split-button
-                        size="small"
-                        :disabled="isRunning(row.status)"
-                        :loading="exportingId === row.id"
-                        @click="exportReport(row, 'html')"
-                        @command="(fmt: ReportFormat) => exportReport(row, fmt)"
-                      >
-                        {{ t('project.exportReport') }}
-                        <template #dropdown>
-                          <el-dropdown-menu>
-                            <el-dropdown-item command="html">{{ t('project.exportHtml') }}</el-dropdown-item>
-                            <el-dropdown-item command="json">{{ t('project.exportJson') }}</el-dropdown-item>
-                            <el-dropdown-item command="sarif">{{ t('project.exportSarif') }}</el-dropdown-item>
-                          </el-dropdown-menu>
-                        </template>
-                      </el-dropdown>
-                    </span>
-                  </el-tooltip>
-                </template>
-              </el-table-column>
-            </el-table>
-          </section>
-          </div>
+          <ProjectHistoryTab
+            :history="history"
+            :exporting-id="exportingId"
+            @export="exportReport"
+          />
         </el-tab-pane>
 
         <el-tab-pane :label="t('project.tabSettings')" name="settings">
-          <div data-tab="settings" v-reveal>
-          <section class="card panel settings stagger-item" :style="{ '--i': 0 }">
-            <h3 class="section-title">{{ t('project.gateHeading') }}</h3>
-            <p class="muted sub">{{ t('project.gateSub') }}</p>
-
-            <el-form label-position="top" class="gate-form">
-              <el-form-item :label="t('project.gateEnabled')">
-                <el-switch v-model="gateForm.enabled" />
-              </el-form-item>
-
-              <el-form-item :label="t('project.gateMinScore')">
-                <el-input-number v-model="gateForm.minScore" :min="0" :max="100" :step="5" />
-                <div class="field-hint muted">{{ t('project.gateHintMinScore') }}</div>
-              </el-form-item>
-
-              <el-form-item :label="t('project.gateMaxCritical')">
-                <el-input-number v-model="gateForm.maxCritical" :min="0" />
-              </el-form-item>
-
-              <el-form-item :label="t('project.gateMaxHigh')">
-                <el-input-number v-model="gateForm.maxHigh" :min="0" />
-              </el-form-item>
-
-              <el-form-item :label="t('project.gateMaxComplexity')">
-                <el-input-number v-model="gateForm.maxComplexity" :min="0" />
-                <div class="field-hint muted">{{ t('project.gateHintZeroDisables') }}</div>
-              </el-form-item>
-
-              <el-form-item :label="t('project.gateMinCoverage')">
-                <el-input-number v-model="gateForm.minCoverage" :min="0" :max="100" />
-                <div class="field-hint muted">{{ t('project.gateHintCoverage') }}</div>
-              </el-form-item>
-
-              <el-form-item :label="t('project.gateFailOnWarnings')">
-                <el-switch v-model="gateForm.failOnWarning" />
-                <div class="field-hint muted">{{ t('project.gateHintFailOnWarnings') }}</div>
-              </el-form-item>
-
-              <el-button type="primary" :loading="savingGate" @click="saveGate">
-                {{ t('project.gateSave') }}
-              </el-button>
-            </el-form>
-          </section>
-          </div>
+          <ProjectGateSettingsTab
+            :gate="overview?.gate ?? null"
+            :saving="savingGate"
+            @save="saveGate"
+          />
         </el-tab-pane>
       </el-tabs>
     </template>
 
     <el-empty v-else-if="!loading" :description="t('project.notFound')" />
 
-    <!-- 自建弹窗而非 ElMessageBox：后者仅支持两个按钮，无法容纳警示、卡片和命令块 -->
-    <el-dialog
-      v-model="preflightOpen"
-      :title="t('project.preflightTitle')"
-      width="600px"
-      class="dialog-centered"
-      :close-on-click-modal="false"
-    >
-      <div class="preflight">
-        <aside class="notice notice-warn">
-          <span class="notice-mark" aria-hidden="true">
-            <svg viewBox="0 0 16 16" width="16" height="16">
-              <path d="M8 1.8 15 14H1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-              <path d="M8 6.2v3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-              <circle cx="8" cy="11.7" r="0.95" fill="currentColor" />
-            </svg>
-          </span>
-          <div class="notice-body">
-            <p class="notice-title">
-              {{ t('project.preflightLead', { count: preflightItems.length }) }}
-            </p>
-          </div>
-        </aside>
-
-        <div class="pf-item" v-for="item in preflightItems" :key="item.name">
-          <div class="pf-top">
-            <!-- 分析器短标签取自本地目录，跟随界面语言。缺条目时整句省略 -->
-            <span class="pf-name">{{ item.name }}</span>
-            <span v-if="blockedSummary(item.name)" class="pf-what">{{ blockedSummary(item.name) }}</span>
-            <!-- 可执行文件名不翻译，它就是用户要安装的目标 -->
-            <span v-if="item.missingTools?.length" class="pf-tool mono">
-              {{ item.missingTools.join(', ') }}
-            </span>
-          </div>
-          <p v-if="preflightGuide(item).methods.length > 1" class="pf-mode-hint">
-            {{
-              preflightGuide(item).mode === 'additive'
-                ? t('system.installAdditive')
-                : t('system.installPickOne', { count: preflightGuide(item).methods.length })
-            }}
-          </p>
-          <div v-if="preflightGuide(item).methods.length" class="pf-methods">
-            <template v-for="(method, idx) in preflightGuide(item).methods" :key="idx">
-              <div v-if="idx > 0" class="pf-divider" role="separator">
-                <span>{{ preflightGuide(item).mode === 'additive' ? t('system.installOptionalAddOn') : t('system.installOr') }}</span>
-              </div>
-              <div class="pf-method">
-                <div class="pf-cmd">
-                  <code class="mono">{{ method.command }}</code>
-                  <el-button size="small" text :icon="'CopyDocument'" @click="copyCommand(method.command)">
-                    {{ t('common.copy') }}
-                  </el-button>
-                </div>
-                <!-- hint 已由 renderInlineCode 转义，只能经 v-html 渲染 -->
-                <p v-if="method.hint" class="pf-steps" v-html="renderInlineCode(method.hint)" />
-              </div>
-            </template>
-          </div>
-          <!-- note 已由 renderInlineCode 转义，只能经 v-html 渲染 -->
-          <p v-if="preflightGuide(item).note" class="pf-note" v-html="renderInlineCode(preflightGuide(item).note)" />
-        </div>
-
-        <div class="pf-channels-tip">
-          <!-- 文案已由 renderInlineCode 转义 -->
-          <span class="pf-channels-text" v-html="renderInlineCode(t('project.preflightChannelsNote'))" />
-          <el-button link type="primary" size="small" @click="openSystemChannels">
-            {{ t('project.preflightChannelsLink') }}
-          </el-button>
-        </div>
-      </div>
-
-      <template #footer>
-        <el-button @click="preflightOpen = false">{{ t('project.preflightCancel') }}</el-button>
-        <el-button @click="scanAnyway">{{ t('project.preflightScanAnyway') }}</el-button>
-      </template>
-    </el-dialog>
+    <ProjectPreflightDialog
+      v-model:open="preflightOpen"
+      :items="preflightItems"
+      @scan-anyway="scanAnyway"
+      @open-channels="openSystemChannels"
+    />
   </div>
 </template>
 
@@ -1389,11 +783,6 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
   overflow-wrap: anywhere;
 }
 
-.incomplete-tag {
-  margin-left: 6px;
-  font-size: 10px;
-}
-
 .tiles {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -1412,343 +801,6 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
   padding: var(--s-lg);
 }
 
-.panel.wide {
-  grid-column: 1 / -1;
-}
-
-.trend-panel {
-  padding-top: var(--s-md);
-}
-
-.overview {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--s-md);
-}
-
-/* 概览页顶部三张表并排，趋势图等宽幅卡片仍占整行 */
-.overview.triple {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-/* 没有统计数据时只剩评分构成一张，让它独占一行而不是挤在三分之一处 */
-.overview.triple > .stagger-item:only-child {
-  grid-column: 1 / -1;
-}
-
-.overview .full {
-  grid-column: 1 / -1;
-}
-
-/* 概览页三张表统一限高。卡片定高，主体内容撑满剩余空间并自行滚动，
-   某一列条目变多时不会把整行网格一起拉高 */
-.overview.triple > .stagger-item:not(.wide) {
-  height: 310px;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.card-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  /* 给滚动条留出位置，表格右缘不会和卡片内边距贴死 */
-  padding-right: var(--s-xxs);
-}
-
-/* 滚动时表头留在顶部，读者仍能对上是哪一列 */
-.card-scroll thead th {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--surface);
-}
-
-.sub {
-  font-size: 12px;
-  margin: 0 0 12px;
-}
-
-.sub-title {
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  margin: 18px 0 6px;
-}
-
-.breakdown,
-.kv {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.breakdown th {
-  text-align: left;
-  font: var(--t-caption-up);
-  letter-spacing: var(--ls-caption-up);
-  text-transform: uppercase;
-  color: var(--text-muted);
-  padding: var(--s-xxs) var(--s-xs) 6px 0;
-  border-bottom: 1px solid var(--border);
-}
-
-/* 三列布局下表格变窄，长规则名和路径要能换行而不是把表格撑出卡片 */
-.breakdown td {
-  padding: 7px var(--s-xs) 7px 0;
-  border-bottom: 1px solid var(--border-soft);
-  overflow-wrap: anywhere;
-}
-
-.breakdown tr:last-child td {
-  border-bottom: none;
-}
-
-/* 数值列的数据右对齐，表头不走这个类，保持统一居左 */
-.breakdown td.num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.kv {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 16px;
-  margin: 0;
-}
-
-.kv dt {
-  color: var(--text-muted);
-}
-
-.kv dd {
-  margin: 0;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
-
-/* 紧凑版 kv 用于卡片底部，字号和行距收小一档 */
-.kv.compact {
-  font-size: 12.5px;
-  gap: 4px 16px;
-}
-
-.kv.compact dd {
-  font-weight: 500;
-  color: var(--text-body);
-}
-
-/* 度量卡片的主数字区：左侧最大的一个数，右侧两项次要指标 */
-.metric-lead {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--s-md);
-  padding-bottom: var(--s-sm);
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.metric-lead-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.metric-lead-main strong {
-  font: var(--t-display-sm);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
-  color: var(--text);
-}
-
-.metric-lead-main span,
-.metric-lead-side span {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.metric-lead-side {
-  display: flex;
-  gap: var(--s-lg);
-  text-align: right;
-}
-
-.metric-lead-side > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.metric-lead-side strong {
-  font-size: 17px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text);
-}
-
-/* 总行数的构成：一条比例条加图例 */
-.line-mix {
-  padding: var(--s-sm) 0;
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.line-mix-bar {
-  display: flex;
-  height: 6px;
-  border-radius: 3px;
-  overflow: hidden;
-  background: var(--border);
-}
-
-.line-mix-bar > span {
-  display: block;
-  height: 100%;
-}
-
-.mix-code {
-  background: var(--text);
-}
-
-.mix-comment {
-  background: var(--text-soft);
-}
-
-/* 空行段比轨道底色再深一档，否则和背景融成一片 */
-.mix-blank {
-  background: var(--line-strong);
-}
-
-.line-mix-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px var(--s-md);
-  margin: var(--s-xs) 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.line-mix-legend li {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.line-mix-legend strong {
-  color: var(--text-body);
-  font-variant-numeric: tabular-nums;
-  font-weight: 500;
-}
-
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-}
-
-.dot-code {
-  background: var(--text);
-}
-
-.dot-comment {
-  background: var(--text-soft);
-}
-
-.dot-blank {
-  background: var(--line-strong);
-}
-
-.metric-foot {
-  padding-top: var(--s-sm);
-}
-
-/* 单值进度条，用于重复度和覆盖率 */
-.meter-row {
-  display: grid;
-  grid-template-columns: 64px 1fr auto;
-  align-items: center;
-  gap: var(--s-sm);
-  padding: 6px 0;
-  font-size: 12.5px;
-}
-
-.meter-label {
-  color: var(--text-muted);
-}
-
-.meter-track {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--border);
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-  overflow: hidden;
-}
-
-.meter-fill {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--text-soft);
-  transition: width 0.4s ease;
-}
-
-.meter-fill.is-warn {
-  background: var(--warn);
-}
-
-.meter-fill.is-ok {
-  background: var(--ok);
-}
-
-.meter-value {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-body);
-  min-width: 56px;
-  text-align: right;
-}
-
-.analyzer-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.analyzer-list li {
-  display: flex;
-  justify-content: space-between;
-  padding: 5px 0;
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
-}
-
-.analyzer-list li:last-child {
-  border-bottom: none;
-}
-
-.counts {
-  display: flex;
-  gap: var(--s-xxs);
-}
-
-.analyzer-tags {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--s-xxs);
-}
-
-.analyzer-tag {
-  font-size: 10px;
-}
-
 /* 列表视图中的同名样式，此处重新定义 */
 .lang-name {
   margin-top: 10px;
@@ -1759,229 +811,5 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
 /* 与语言标签一起下沉，左边距已由 title-row 的 gap 提供 */
 .scanning-tag {
   margin-top: 10px;
-}
-
-.clone {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  margin-bottom: 10px;
-  overflow: hidden;
-}
-
-.clone-head {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--s-sm);
-  padding: 7px 10px;
-  background: var(--bg);
-  font-size: 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-.clone-body {
-  margin: 0;
-  padding: 10px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  overflow-x: auto;
-  white-space: pre;
-  max-height: 220px;
-}
-
-.skeleton {
-  height: 220px;
-  border-radius: var(--r-md);
-  background: var(--bg);
-}
-
-.settings {
-  max-width: 620px;
-}
-
-.gate-form {
-  margin-top: 8px;
-}
-
-/* 用 column-gap 而非提示文字的 margin：提示换行后 margin 会残留为缩进 */
-:deep(.el-form-item__content) {
-  column-gap: 8px;
-}
-
-.field-hint {
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-/* 中等宽度下三列过于拥挤，退回两列 */
-@media (max-width: 1200px) {
-  .overview.triple {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 900px) {
-  .overview,
-  .overview.triple {
-    grid-template-columns: 1fr;
-  }
-  .head {
-    flex-direction: column;
-  }
-}
-
-.preflight {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-sm);
-}
-
-.pf-item {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  padding: var(--s-sm) var(--s-md);
-}
-
-.pf-top {
-  display: flex;
-  align-items: baseline;
-  gap: var(--s-xs);
-  flex-wrap: wrap;
-}
-
-.pf-name {
-  font: var(--t-title-sm);
-  color: var(--text);
-}
-
-.pf-what {
-  font: var(--t-body-sm);
-  font-size: 13px;
-  color: var(--text-muted);
-}
-
-.pf-tool {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-soft);
-  background: var(--surface-soft);
-  padding: 1px 6px;
-  border-radius: var(--r-xs);
-}
-
-.pf-mode-hint {
-  margin: 6px 0 0;
-  font-size: 11.5px;
-  color: var(--text-soft);
-}
-
-.pf-methods {
-  margin-top: var(--s-xs);
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-xs);
-}
-
-.pf-divider {
-  display: flex;
-  align-items: center;
-  gap: var(--s-xs);
-  margin: 2px 0;
-  font-size: 11px;
-  color: var(--text-soft);
-}
-
-.pf-divider::before,
-.pf-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--border);
-}
-
-.pf-method {
-  display: flex;
-  flex-direction: column;
-}
-
-.pf-cmd {
-  display: flex;
-  align-items: stretch;
-  gap: var(--s-xs);
-}
-
-.pf-cmd code {
-  flex: 1;
-  min-width: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  padding: 7px 10px;
-  border-radius: var(--r-sm);
-  background: var(--surface-soft);
-  border: 1px solid var(--border);
-  color: var(--text-body);
-  /* 不换行，放不下时横向滚动：折行会让一条命令看起来像两条 */
-  overflow-x: auto;
-  white-space: pre;
-
-  scrollbar-width: thin;
-  scrollbar-color: #8f8878 transparent;
-}
-.pf-cmd code::-webkit-scrollbar { height: 6px; }
-.pf-cmd code::-webkit-scrollbar-track { background: transparent; }
-.pf-cmd code::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
-.pf-cmd code::-webkit-scrollbar-thumb { background: #8f8878; border-radius: 999px; }
-
-.pf-steps {
-  margin: 5px 0 0;
-  font: var(--t-body-sm);
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--text-muted);
-  white-space: pre-line;
-}
-
-.pf-note {
-  margin: var(--s-sm) 0 0;
-  padding-top: var(--s-xs);
-  border-top: 1px dashed var(--border);
-  font: var(--t-body-sm);
-  font-size: 11.5px;
-  line-height: 1.6;
-  color: var(--text-muted);
-  white-space: pre-line;
-}
-
-.pf-steps :deep(code),
-.pf-note :deep(code) {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  padding: 1px 5px;
-  border-radius: var(--r-xs);
-  background: var(--surface-soft);
-  color: var(--text-body);
-}
-
-.pf-channels-tip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-xs);
-  padding: var(--s-xs) var(--s-sm);
-  border-radius: var(--r-sm);
-  background: var(--surface-soft);
-  border: 1px solid var(--border);
-  font-size: 12px;
-  line-height: 1.55;
-  color: var(--text-muted);
-}
-
-.pf-channels-text :deep(code) {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  padding: 1px 4px;
-  border-radius: var(--r-xs);
-  background: var(--surface-card);
-  color: var(--text-body);
 }
 </style>

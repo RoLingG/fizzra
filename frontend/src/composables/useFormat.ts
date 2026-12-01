@@ -8,6 +8,7 @@ import {
   renderRelative,
   severityKey,
 } from '@/api/format'
+import type { Issue } from '@/api/types'
 
 // 在 setup 中调用，读 locale.value 建立响应式依赖
 export function useFormat() {
@@ -62,5 +63,14 @@ export function useFormat() {
       }),
 
     formatPercent,
+
+    // 传递依赖附完整链路，表格与独立详情页共用同一套提示口径
+    originHint: (issue: Pick<Issue, 'origin' | 'dependencyPath'>) => {
+      const path = issue.dependencyPath ?? []
+      if (issue.origin === 'transitive' && path.length > 1) {
+        return t('issue.originTransitiveHint', { path: path.join(' > ') })
+      }
+      return t(`issue.originHint_${issue.origin}`)
+    },
   }
 }
