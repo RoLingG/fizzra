@@ -901,8 +901,7 @@ func anyGlob(globs []globMatcher, path string) bool {
 	return false
 }
 
-// compileGlobs 把 glob 模式转成匹配器，编译不了的模式会被报出来，而不是静默地
-// 永不匹配
+// compileGlobs 把 glob 模式转成匹配器，编译不了的模式会被报出来，而不是静默地永不匹配
 func compileGlobs(patterns []string) ([]globMatcher, error) {
 	out := make([]globMatcher, 0, len(patterns))
 	for _, raw := range patterns {

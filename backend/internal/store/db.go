@@ -5,13 +5,18 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
-
-	"github.com/rolingg/fizzra/backend/internal/config"
 )
+
+// Options 控制数据库打开行为，让存储层不依赖完整的配置结构
+type Options struct {
+	DSN   string
+	Debug bool
+}
 
 // DB 包住 GORM 的句柄，调用方因此依赖我们自己的类型而不是直接依赖 GORM
 // 日后更换存储引擎只需改这个包和各个仓储
@@ -21,9 +26,9 @@ type DB struct {
 }
 
 // Open 连接配置好的数据库并执行迁移
-func Open(cfg *config.Config, log *slog.Logger) (*DB, error) {
-	dsn := cfg.Database.DSN
-	if !config.IsSQLiteURIDSN(dsn) {
+func Open(opts Options, log *slog.Logger) (*DB, error) {
+	dsn := opts.DSN
+	if !isURI(dsn) {
 		dir := filepath.Dir(dsn)
 		if err := os.MkdirAll(dir, 0o750); err != nil {
 			return nil, fmt.Errorf("create database directory %s: %w", dir, err)
@@ -32,7 +37,7 @@ func Open(cfg *config.Config, log *slog.Logger) (*DB, error) {
 
 	// 调试模式以下把 GORM 自己的日志静音，「record not found」在这里是预期结果
 	logLevel := gormlogger.Silent
-	if cfg.Server.Mode == "debug" {
+	if opts.Debug {
 		logLevel = gormlogger.Warn
 	}
 
@@ -61,9 +66,9 @@ func Open(cfg *config.Config, log *slog.Logger) (*DB, error) {
 
 // isURI 报告该 DSN 是否由驱动直接解释的完整连接串
 //
-// 与配置层共用同一条规则，见 config.IsSQLiteURIDSN
+// 与配置层 config.IsSQLiteURIDSN 保持同口径，存储层不反向引入 config 包
 func isURI(dsn string) bool {
-	return config.IsSQLiteURIDSN(dsn)
+	return dsn == ":memory:" || strings.HasPrefix(dsn, "file:")
 }
 
 // sqliteDSN 加上我们希望在每条连接上生效的 pragma

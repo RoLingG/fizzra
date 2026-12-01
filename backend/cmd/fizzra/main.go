@@ -28,6 +28,7 @@ import (
 	"github.com/rolingg/fizzra/backend/internal/analyzer"
 	"github.com/rolingg/fizzra/backend/internal/api"
 	"github.com/rolingg/fizzra/backend/internal/config"
+	"github.com/rolingg/fizzra/backend/internal/engine"
 	"github.com/rolingg/fizzra/backend/internal/logger"
 	"github.com/rolingg/fizzra/backend/internal/model"
 	"github.com/rolingg/fizzra/backend/internal/rule"
@@ -241,7 +242,7 @@ type App struct {
 	DB       *store.DB
 	Registry *analyzer.Registry
 	Avail    *analyzer.Availability
-	Engine   *service.Engine
+	Engine   *engine.Engine
 	Queue    *task.MemoryQueue
 	Svc      *service.Service
 }
@@ -258,7 +259,10 @@ func (a *App) Close() {
 // bootstrap 接好依赖图
 // 所有依赖都显式构造在这里，不依赖 DI 容器或 init() 的副作用，追溯依赖关系只需看这一处
 func bootstrap(cfg *config.Config, log *slog.Logger) (*App, error) {
-	db, err := store.Open(cfg, log)
+	db, err := store.Open(store.Options{
+		DSN:   cfg.Database.DSN,
+		Debug: cfg.Server.Mode == "debug",
+	}, log)
 	if err != nil {
 		return nil, err
 	}
@@ -306,11 +310,11 @@ func bootstrap(cfg *config.Config, log *slog.Logger) (*App, error) {
 		}
 	}
 
-	engine := service.NewEngine(data, cfg, log, registry)
+	eng := engine.New(data, cfg, log, registry)
 	if err := seedRules(data, cfg, log); err != nil {
 		return nil, err
 	}
-	if err := engine.ReloadRules(); err != nil {
+	if err := eng.ReloadRules(); err != nil {
 		return nil, err
 	}
 
@@ -321,12 +325,22 @@ func bootstrap(cfg *config.Config, log *slog.Logger) (*App, error) {
 		DB:       db,
 		Registry: registry,
 		Avail:    availability,
-		Engine:   engine,
+		Engine:   eng,
 	}
 
 	queueCfg := task.DefaultConfig()
 	queueCfg.Workers = cfg.Scan.Concurrency
-	queue := task.NewMemoryQueue(queueCfg, engine, data, log)
+	queueCfg.OnTerminal = func(ev task.TerminalEvent) {
+		eng.Events.Publish(engine.ScanEvent{
+			Type:       "finished",
+			AnalysisID: ev.AnalysisID,
+			ProjectID:  ev.ProjectID,
+			Status:     ev.Status,
+			Progress:   100,
+			Stage:      "done",
+		})
+	}
+	queue := task.NewMemoryQueue(queueCfg, eng, data, log)
 	app.Queue = queue
 
 	svc := &service.Service{
@@ -336,7 +350,7 @@ func bootstrap(cfg *config.Config, log *slog.Logger) (*App, error) {
 		Registry: registry,
 		Avail:    availability,
 		Enqueuer: queue,
-		Engine:   engine,
+		Engine:   eng,
 	}
 	app.Svc = svc
 

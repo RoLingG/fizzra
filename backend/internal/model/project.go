@@ -48,7 +48,11 @@ const (
 )
 
 // AllLanguages 列出支持的语言，最成熟的在前
-var AllLanguages = []string{LanguageGo, LanguageRust, LanguagePython, LanguageJavaScript, LanguageJava, LanguageCSharp, LanguageCpp, LanguagePHP}
+var AllLanguages = []string{
+	LanguageGo, LanguageRust, LanguagePython,
+	LanguageJavaScript, LanguageJava, LanguageCSharp,
+	LanguageCpp, LanguagePHP,
+}
 
 // KindIsValidFor 报告 kind 是否为 lang 下可识别的框架
 // 空 kind 始终合法，大多数项目不使用任何框架专项检查 go 对 Go 项目也当成「没有框架」接受，

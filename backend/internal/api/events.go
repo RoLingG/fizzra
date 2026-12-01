@@ -20,11 +20,12 @@ const heartbeatEvery = 15 * time.Second
 // 用 SSE 而不是轮询，扫描大部分时间空闲，轮询会在没有变化时反复请求。也不用
 // WebSocket，这里只有服务端到客户端一个方向
 func (h *Handler) streamEvents(c *gin.Context) {
-	engine := h.Svc.Engine
-	if engine == nil || engine.Events == nil {
+	events, cancel, ok := h.Svc.SubscribeScanEvents()
+	if !ok {
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
+	defer cancel()
 
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
@@ -42,9 +43,6 @@ func (h *Handler) streamEvents(c *gin.Context) {
 	}
 
 	c.Writer.WriteHeader(http.StatusOK)
-
-	events, cancel := engine.Events.Subscribe()
-	defer cancel()
 
 	// 先告知连接已建立，前端据此区分「已连上」和「尚未连上」
 	c.SSEvent("ready", gin.H{"ok": true})

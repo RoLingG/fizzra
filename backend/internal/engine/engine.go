@@ -1,4 +1,8 @@
-package service
+// Package engine 负责单次分析的完整执行流程与实时进度广播
+//
+// 从 internal/service 独立出来，使调度队列 task 可以单向回调 engine，
+// 避免 service、task 与 engine 之间出现包级逻辑循环
+package engine
 
 import (
 	"context"
@@ -32,7 +36,7 @@ type Engine struct {
 	// ruleMu 保护 ruleEngine 与 ruleEngineLang
 	ruleMu     sync.RWMutex
 	ruleEngine *rule.Engine
-	// ruleEngineLang  ruleEngine 编译时所用的语言
+	// ruleEngineLang 记录 ruleEngine 编译时所用的语言
 	//
 	// 规则引擎的注释、字符串和循环作用域过滤器都依赖具体语言的语法，所以每种语言
 	// 各需一个实例。把语言标识和引擎放在一起，缓存命中时才能判断它是否真的适用于
@@ -49,8 +53,8 @@ type Engine struct {
 	Events *EventHub
 }
 
-// NewEngine 构建分析引擎
-func NewEngine(data store.Data, cfg *config.Config, log *slog.Logger, registry *analyzer.Registry) *Engine {
+// New 构建分析引擎
+func New(data store.Data, cfg *config.Config, log *slog.Logger, registry *analyzer.Registry) *Engine {
 	return &Engine{
 		Data:     data,
 		Cfg:      cfg,
@@ -861,24 +865,6 @@ func analyzerNames(analyzers []analyzer.Analyzer) []string {
 		out = append(out, a.Name())
 	}
 	return out
-}
-
-// validateRuleCompiles 在正则进数据库之前先检查它们
-func validateRuleCompiles(r *model.Rule) error {
-	engine := rule.New([]model.Rule{*r})
-	if skipped := engine.Skipped(); len(skipped) > 0 {
-		return fmt.Errorf("%w: %s", ErrInvalid, skipped[0].Error())
-	}
-	return nil
-}
-
-// ValidateRule 暴露模式校验，命令行 `fizzra rules check` 因此可以空跑一套规则
-// 而不落任何数据
-func (s *Service) ValidateRule(r model.Rule) (bool, error) {
-	if err := validateRuleCompiles(&r); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // findsProblems 报告某分析器能否找出缺陷

@@ -116,50 +116,11 @@ func (h *Handler) deleteProjects(c *gin.Context) {
 
 // projectOverview 一次往返就给出项目详情页需要的全部内容
 func (h *Handler) projectOverview(c *gin.Context) {
-	ctx := c.Request.Context()
-
-	project, err := h.Svc.ResolveProject(ctx, c.Param("id"))
+	overview, err := h.Svc.GetProjectOverview(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		h.fail(c, err)
 		return
 	}
-
-	overview := gin.H{"project": project}
-
-	latest, err := h.Svc.Data.Analyses().LatestForProject(project.ID)
-	if err == nil {
-		overview["latest"] = latest
-
-		stats, err := h.Svc.StatsForAnalysis(ctx, latest.ID)
-		if err == nil {
-			overview["issueStats"] = stats
-		}
-	} else if !errors.Is(err, store.ErrNotFound) {
-		h.fail(c, err)
-		return
-	}
-
-	// 失败没有分数，但用户需要知道上次为什么没成，详情页据此展示完整原因
-	if failed, err := h.Svc.Data.Analyses().LastFailedForProject(project.ID); err == nil {
-		overview["lastFailed"] = failed
-	} else if !errors.Is(err, store.ErrNotFound) {
-		h.fail(c, err)
-		return
-	}
-
-	if history, err := h.Svc.ListAnalyses(ctx, project.ID, 20); err == nil {
-		overview["history"] = history
-	}
-	if trend, err := h.Svc.Trend(ctx, project.ID, 30); err == nil {
-		overview["trend"] = trend
-	}
-	if gate, err := h.Svc.GetGate(ctx, project.ID); err == nil {
-		overview["gate"] = gate
-	}
-	if stats, err := h.Svc.Data.Analyses().Stats(project.ID); err == nil {
-		overview["stats"] = stats
-	}
-
 	ok(c, overview)
 }
 
@@ -654,14 +615,5 @@ func (h *Handler) healthz(c *gin.Context) {
 }
 
 func isQueueFull(err error) bool {
-	return err != nil && (containsAny(err.Error(), "queue is full", "shutting down"))
-}
-
-func containsAny(s string, needles ...string) bool {
-	for _, n := range needles {
-		if strings.Contains(s, n) {
-			return true
-		}
-	}
-	return false
+	return errors.Is(err, service.ErrQueueFull) || errors.Is(err, service.ErrQueueClosed)
 }

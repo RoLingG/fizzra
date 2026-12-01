@@ -74,6 +74,15 @@ type MemoryQueue struct {
 	active map[string]string
 }
 
+// TerminalEvent 描述队列绕过正常执行路径直接将分析置为终态时的通知
+//
+// 由装配层桥接到事件总线，避免 panic 或停机中止后前端界面一直停留在扫描中
+type TerminalEvent struct {
+	AnalysisID string
+	ProjectID  string
+	Status     string
+}
+
 // Config 用于调整队列
 type Config struct {
 	// Workers 并发执行的分析数
@@ -84,6 +93,8 @@ type Config struct {
 	EnqueueTimeout time.Duration
 	// ClearOrphansOnStart 启动时把上一个进程遗留的 pending/running 标成失败
 	ClearOrphansOnStart bool
+	// OnTerminal 在队列直接把分析落库为终态后触发，允许为 nil
+	OnTerminal func(TerminalEvent)
 }
 
 // DefaultConfig 返回适合单台开发机规模的配置
@@ -140,6 +151,12 @@ func (q *MemoryQueue) Start(ctx context.Context) {
 // ErrProjectBusy 同一项目已有扫描在排队或执行
 var ErrProjectBusy = errors.New("a scan is already running for this project")
 
+// ErrQueueFull 任务队列缓冲已满且等待超时
+var ErrQueueFull = errors.New("task queue is full")
+
+// ErrQueueClosed 任务队列正在关闭，不再接收新任务
+var ErrQueueClosed = errors.New("task queue is shutting down")
+
 // Enqueue 提交一个分析
 //
 // 同一项目只允许一个任务在队列里：两次并发扫描各写一套问题记录，
@@ -147,7 +164,7 @@ var ErrProjectBusy = errors.New("a scan is already running for this project")
 func (q *MemoryQueue) Enqueue(analysisID, projectID string) error {
 	select {
 	case <-q.stopCh:
-		return errors.New("task queue is shutting down")
+		return ErrQueueClosed
 	default:
 	}
 
@@ -173,10 +190,10 @@ func (q *MemoryQueue) Enqueue(analysisID, projectID string) error {
 		return nil
 	case <-time.After(q.cfg.EnqueueTimeout):
 		release()
-		return fmt.Errorf("task queue is full (%d pending); wait for running analyses to finish", len(q.tasks))
+		return fmt.Errorf("%w (%d pending); wait for running analyses to finish", ErrQueueFull, len(q.tasks))
 	case <-q.stopCh:
 		release()
-		return errors.New("task queue is shutting down")
+		return ErrQueueClosed
 	}
 }
 
@@ -276,7 +293,9 @@ func (q *MemoryQueue) abandonQueued() {
 		analysis.FinishedAt = &now
 		if err := q.data.Analyses().Update(analysis); err != nil {
 			q.log.Warn("cannot mark queued analysis as abandoned", "analysis", t.AnalysisID, "err", err)
+			continue
 		}
+		q.notifyTerminal(analysis)
 	}
 	q.log.Info("abandoned queued analyses at shutdown", "count", len(stranded))
 }
@@ -378,7 +397,9 @@ func (q *MemoryQueue) markFailed(analysisID, reason string) {
 	analysis.FinishedAt = &now
 	if err := q.data.Analyses().Update(analysis); err != nil {
 		q.log.Error("cannot persist failed analysis", "analysis", analysisID, "err", err)
+		return
 	}
+	q.notifyTerminal(analysis)
 }
 
 // annotateInterrupted 把关闭时还没跑完的分析标成失败
@@ -401,7 +422,9 @@ func (q *MemoryQueue) annotateInterrupted() {
 		a.FinishedAt = &now
 		if err := q.data.Analyses().Update(&a); err != nil {
 			q.log.Warn("cannot annotate interrupted analysis", "analysis", a.ID, "err", err)
+			continue
 		}
+		q.notifyTerminal(&a)
 	}
 }
 
@@ -428,9 +451,22 @@ func (q *MemoryQueue) clearOrphans() {
 			q.log.Warn("cannot clear orphaned analysis", "analysis", a.ID, "err", err)
 			continue
 		}
+		q.notifyTerminal(&a)
 		cleared++
 	}
 	if cleared > 0 {
 		q.log.Info("cleared analyses left over from an unclean shutdown", "count", cleared)
 	}
+}
+
+// notifyTerminal 把队列直接写库的终态同步给订阅方，避免界面一直停在扫描中
+func (q *MemoryQueue) notifyTerminal(a *model.Analysis) {
+	if q.cfg.OnTerminal == nil || a == nil {
+		return
+	}
+	q.cfg.OnTerminal(TerminalEvent{
+		AnalysisID: a.ID,
+		ProjectID:  a.ProjectID,
+		Status:     string(a.Status),
+	})
 }
