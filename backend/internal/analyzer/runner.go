@@ -132,7 +132,7 @@ func (r *ExecRunner) Run(ctx context.Context, dir, name string, args ...string) 
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, resolved, args...)
+	cmd := buildCommand(ctx, resolved, args)
 	cmd.Dir = dir
 	if len(r.env) > 0 {
 		cmd.Env = append(cmd.Environ(), r.env...)
