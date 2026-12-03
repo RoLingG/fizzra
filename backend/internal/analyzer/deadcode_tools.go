@@ -60,8 +60,9 @@ type deadcodePackage struct {
 type deadcodeFunc struct {
 	Name      string `json:"Name"`
 	Generated bool   `json:"Generated"`
-	Marker    string `json:"Marker"`
-	Position  struct {
+	// Marker 为 true 表示该函数仅作为接口标记方法，对应 deadcode -json 输出的布尔字段
+	Marker   bool `json:"Marker"`
+	Position struct {
 		File string `json:"File"`
 		Line int    `json:"Line"`
 		Col  int    `json:"Col"`
@@ -89,7 +90,7 @@ func (a *DeadcodeAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		return nil, ErrNothingToCheck("no go.mod found in project root")
 	}
 
-	includeTests := actx.OptionBool(a.Name(), "includeTests", false)
+	includeTests := !actx.IgnoreTests && actx.OptionBool(a.Name(), "includeTests", false)
 	includeGenerated := actx.OptionBool(a.Name(), "includeGenerated", false)
 	args := deadcodeArgs(includeTests, includeGenerated)
 

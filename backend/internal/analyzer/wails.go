@@ -6,6 +6,8 @@ import (
 	"go/parser"
 	"go/token"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -25,8 +27,8 @@ type wailsChecker struct {
 	analyzer string
 	issues   []Issue
 
-	// 每次运行的缓存。一次分析可能把同一个文件解析好几遍（运行时扫描、绑定
-	// 扫描），有缓存就是一次解析和三遍的区别
+	// 每次运行的缓存。一次分析可能把同一个文件解析好几遍
+	// （运行时扫描、绑定扫描），有缓存就是一次解析和三遍的区别
 	snippets        *SnippetReader
 	runtimeAliases  map[string]map[string]bool
 	validationCache map[string]bool
@@ -85,7 +87,10 @@ var lifecycleFuncs = map[string]bool{
 }
 
 func (c *wailsChecker) Run() ([]Issue, error) {
-	c.checkStructure()
+	if !c.checkStructure() {
+		// 项目既无 wails.json 也未导入 Wails 运行时，跳过后续运行时与绑定检查
+		return c.issues, nil
+	}
 
 	if err := c.checkRuntimeUsage(); err != nil {
 		return c.issues, err
@@ -112,7 +117,8 @@ func (c *wailsChecker) add(rule, severity, message, advice, file string, line, c
 // 结构
 // ---------------------------------------------------------------------------
 
-func (c *wailsChecker) checkStructure() {
+// checkStructure 系统 wails issue 自查询检测
+func (c *wailsChecker) checkStructure() bool {
 	files := c.ctx.Files
 
 	hasWailsJSON := files.Exists("wails.json")
@@ -120,12 +126,12 @@ func (c *wailsChecker) checkStructure() {
 	hasMainGo := files.Exists("main.go")
 	hasGoMod := files.Exists("go.mod")
 
-	// 即使没有 wails.json 也要检测 Wails 用法：项目可能正处于迁移中途
+	// 即使没有 wails.json 也要检测 Wails 用法
 	usesWailsRuntime := c.projectImportsWails()
 
 	if !hasWailsJSON && !usesWailsRuntime {
-		// 这个项目跟 Wails 无关，保持安静而不是唠叨
-		return
+		// 这个项目跟 Wails 无关
+		return false
 	}
 
 	if !hasWailsJSON {
@@ -153,8 +159,10 @@ func (c *wailsChecker) checkStructure() {
 			"go.mod", 0, 0, "")
 	}
 
+	// wails 项目系统自查询项目 issue
 	c.checkWailsJSONContent()
 	c.checkGitignore()
+	return true
 }
 
 // checkWailsJSONContent 校验那些经常让构建出问题的字段
@@ -209,18 +217,67 @@ func (c *wailsChecker) checkGitignore() {
 	}
 }
 
-// projectImportsWails 报告是否有 Go 文件导入了 Wails 运行时
+// projectImportsWails 报告项目是否在 go.mod 声明或在 Go 源码中真实导入了 Wails
+//
+// 使用 go.mod 词法检查与 Go AST ImportsOnly 解析，避免纯字符串匹配把注释或源码中的
+// 字面量（例如本分析器自身源码）误判为导入了 Wails
 func (c *wailsChecker) projectImportsWails() bool {
-	for _, fi := range c.ctx.Files.GoFiles() {
-		raw, err := c.ctx.Files.Read(fi, 256<<10)
+	if c.goModRequiresWails() {
+		return true
+	}
+	fset := token.NewFileSet()
+	for _, fi := range c.ctx.Files.NonTestGoFiles() {
+		file, err := parser.ParseFile(fset, fi.Abs, nil, parser.ImportsOnly)
 		if err != nil {
 			continue
 		}
-		if strings.Contains(string(raw), "github.com/wailsapp/wails") {
+		for _, imp := range file.Imports {
+			if imp.Path == nil {
+				continue
+			}
+			pkgPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				continue
+			}
+			if isWailsModulePath(pkgPath) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// goModRequiresWails 检查根 go.mod 中是否声明了对 Wails 模块的依赖
+func (c *wailsChecker) goModRequiresWails() bool {
+	fi := c.findFile("go.mod")
+	if fi == nil {
+		return false
+	}
+	raw, err := c.ctx.Files.Read(*fi, 1<<20)
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if idx := strings.Index(line, "//"); idx >= 0 {
+			line = line[:idx]
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		// 跳过 module 自身声明行，只检查 require/replace 等依赖路径
+		if fields[0] == "module" {
+			continue
+		}
+		if slices.ContainsFunc(fields, isWailsModulePath) {
 			return true
 		}
 	}
 	return false
+}
+
+func isWailsModulePath(path string) bool {
+	return path == "github.com/wailsapp/wails" || strings.HasPrefix(path, "github.com/wailsapp/wails/")
 }
 
 // ---------------------------------------------------------------------------
@@ -229,7 +286,7 @@ func (c *wailsChecker) projectImportsWails() bool {
 
 func (c *wailsChecker) checkRuntimeUsage() error {
 	for _, fi := range c.ctx.Files.NonTestGoFiles() {
-		if err := c.ctx.Context.Err(); err != nil {
+		if err := c.ctx.Err(); err != nil {
 			return err
 		}
 		if !wailsRelatedFile(fi.Abs) {

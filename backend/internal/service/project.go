@@ -28,6 +28,10 @@ type CreateProjectInput struct {
 	Kind      string   `json:"kind"`
 	Color     string   `json:"color"`
 	Analyzers []string `json:"analyzers"`
+	// IgnoreTests 为 true 时，扫描跳过项目内的测试文件
+	IgnoreTests bool `json:"ignoreTests"`
+	// IgnorePaths 项目级自定义忽略路径模式，与 .gitignore 协同生效
+	IgnorePaths []string `json:"ignorePaths"`
 }
 
 // normalizeLanguageKind 校验语言与框架的组合并补默认值
@@ -50,21 +54,39 @@ func normalizeLanguageKind(language, kind string) (string, string, error) {
 	return language, kind, nil
 }
 
-// analyzersApplyToLanguage 报告给定分析器是否都适用于 lang
+// analyzersApplyToProject 报告给定分析器是否都适用于指定的语言与框架
 //
 // 用于拒绝把项目固定到无法运行的分析器上，否则每次扫描都是静默的零发现
-func (s *Service) analyzersApplyToLanguage(names []string, lang string) bool {
+func (s *Service) analyzersApplyToProject(names []string, lang, kind string) bool {
 	if s.Registry == nil {
 		return true
 	}
 	for _, n := range names {
 		for _, a := range mustNew(s.Registry, n) {
-			if !analyzer.AppliesToLanguage(a, lang) {
+			if !analyzer.AppliesToProject(a, lang, kind) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// filterAnalyzersForProject 从已固定分析器中剔除不再适用于新语言或框架的项
+func (s *Service) filterAnalyzersForProject(names []string, lang, kind string) []string {
+	if s.Registry == nil || len(names) == 0 {
+		return names
+	}
+	kept := make([]string, 0, len(names))
+	for _, n := range names {
+		instances := mustNew(s.Registry, n)
+		if len(instances) == 0 || analyzer.AppliesToProject(instances[0], lang, kind) {
+			kept = append(kept, n)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
 }
 
 // mustNew 按名实例化分析器，未知名字返回 nil
@@ -139,10 +161,10 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (*mo
 		}
 		// 固定到不适用于其语言的分析器，项目会什么都不扫却报出干净结果。在边界处
 		// 拒绝，并指出哪一项不匹配
-		if !s.analyzersApplyToLanguage(in.Analyzers, language) {
+		if !s.analyzersApplyToProject(in.Analyzers, language, kind) {
 			return nil, fmt.Errorf(
-				"%w: analyzers %v do not apply to language %q",
-				ErrInvalid, in.Analyzers, language)
+				"%w: analyzers %v do not apply to language %q (kind %q)",
+				ErrInvalid, in.Analyzers, language, kind)
 		}
 	}
 
@@ -179,6 +201,8 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (*mo
 		Kind:             kind,
 		Color:            defaultColor(in.Color),
 		DefaultAnalyzers: in.Analyzers,
+		IgnoreTests:      in.IgnoreTests,
+		IgnorePaths:      cleanIgnorePaths(in.IgnorePaths),
 		CreatedAt:        time.Now(),
 		UpdatedAt:        time.Now(),
 	}
@@ -220,6 +244,8 @@ type UpdateProjectInput struct {
 	Kind        *string   `json:"kind"`
 	Color       *string   `json:"color"`
 	Analyzers   *[]string `json:"analyzers"`
+	IgnoreTests *bool     `json:"ignoreTests"`
+	IgnorePaths *[]string `json:"ignorePaths"`
 }
 
 // UpdateProject 应用一次部分更新
@@ -295,12 +321,22 @@ func (s *Service) UpdateProject(ctx context.Context, id string, in UpdateProject
 				return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
 			}
 			// 换语言后旧的分析器可能已经不适用，留着会产生一次静默的零问题扫描
-			if !s.analyzersApplyToLanguage(*in.Analyzers, project.Language) {
+			if !s.analyzersApplyToProject(*in.Analyzers, project.Language, project.Kind) {
 				return nil, fmt.Errorf(
-					"%w: some analyzers do not apply to language %q", ErrInvalid, project.Language)
+					"%w: some analyzers do not apply to language %q (kind %q)",
+					ErrInvalid, project.Language, project.Kind)
 			}
 		}
 		project.DefaultAnalyzers = *in.Analyzers
+	} else if (in.Language != nil || in.Kind != nil) && len(project.DefaultAnalyzers) > 0 {
+		// 仅切换语言或框架时，自动清理不再适用的固定分析器（如从 Wails 切回纯 Go 时移除 wails）
+		project.DefaultAnalyzers = s.filterAnalyzersForProject(project.DefaultAnalyzers, project.Language, project.Kind)
+	}
+	if in.IgnoreTests != nil {
+		project.IgnoreTests = *in.IgnoreTests
+	}
+	if in.IgnorePaths != nil {
+		project.IgnorePaths = cleanIgnorePaths(*in.IgnorePaths)
 	}
 
 	project.UpdatedAt = time.Now()
@@ -521,4 +557,29 @@ func (s *Service) AnalyzersFor(p *model.Project) ([]analyzer.Analyzer, error) {
 		names = s.Cfg.ScanSnapshot().EnabledAnalyzers
 	}
 	return s.Registry.New(names)
+}
+
+// cleanIgnorePaths 规范化项目级自定义忽略路径：去首尾空白、统一斜杠、过滤空行与注释并保序去重
+func cleanIgnorePaths(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		line := strings.TrimSpace(item)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.ReplaceAll(line, "\\", "/")
+		if seen[line] {
+			continue
+		}
+		seen[line] = true
+		out = append(out, line)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

@@ -141,7 +141,7 @@ func (a *JscpdAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		}
 	}(tmpDir)
 
-	includeTests := actx.OptionBool(a.Name(), "includeTests", false)
+	includeTests := !actx.IgnoreTests && actx.OptionBool(a.Name(), "includeTests", false)
 	args := jscpdArgs(invocation.args, tmpDir, includeTests)
 
 	_, runErr := actx.Runner.Run(actx.Context, actx.ProjectPath, invocation.name, args...)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -26,6 +27,8 @@ var defaultSkipDirs = map[string]bool{
 	".next":        true,
 	"coverage":     true,
 	"testdata":     false, // keep: rules may target testdata explicitly
+	"_tools":       true,
+	".tools":       true,
 }
 
 // FileSet 是项目树的、尊重忽略规则的视图
@@ -35,8 +38,22 @@ var defaultSkipDirs = map[string]bool{
 type FileSet struct {
 	root  string
 	files []FileInfo
-	// ignores 保存来自 .gitignore 的模式，加上调用方额外提供的
-	ignores []string
+	// ignores 保存按加载顺序排列的 .gitignore 规则（根目录与嵌套子目录）
+	ignores []ignoreRule
+	// customIgnores 保存项目级自定义忽略规则（IgnorePaths），优先级高于 .gitignore
+	customIgnores []ignoreRule
+}
+
+// ignoreRule 表示一条已归一化的忽略规则（支持 gitignore 的常用子集）
+type ignoreRule struct {
+	// baseDir 为该规则所在目录相对仓库根的路径，根 .gitignore 为空串
+	baseDir string
+	// pattern 已去掉前导 !、/ 和尾随 / 的归一化匹配模式
+	pattern string
+	negated bool
+	dirOnly bool
+	// anchored 为 true 表示必须从 baseDir 起点匹配，不能按裸段名在任意深度匹配
+	anchored bool
 }
 
 // FileInfo 描述集合中的一个文件
@@ -53,6 +70,11 @@ type FileInfo struct {
 
 // NewFileSet 遍历 root 并收集值得分析的文件
 func NewFileSet(root string) (*FileSet, error) {
+	return NewFileSetWithIgnores(root, nil)
+}
+
+// NewFileSetWithIgnores 遍历 root 并应用 .gitignore 与项目级自定义忽略规则
+func NewFileSetWithIgnores(root string, extraIgnores []string) (*FileSet, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
@@ -61,7 +83,19 @@ func NewFileSet(root string) (*FileSet, error) {
 		return nil, err
 	}
 
-	set := &FileSet{root: absRoot, ignores: readGitignore(absRoot)}
+	var custom []ignoreRule
+	for _, raw := range extraIgnores {
+		normalized := strings.ReplaceAll(raw, "\\", "/")
+		if r, ok := parseIgnoreRule(normalized, ""); ok {
+			custom = append(custom, r)
+		}
+	}
+
+	set := &FileSet{
+		root:          absRoot,
+		ignores:       readGitignore(absRoot, ""),
+		customIgnores: custom,
+	}
 
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -82,15 +116,19 @@ func NewFileSet(root string) (*FileSet, error) {
 		}
 
 		if d.IsDir() {
-			if shouldSkipDir(d.Name(), rel) || set.ignored(rel+"/") {
+			if shouldSkipDir(d.Name(), rel) || set.matchesIgnoreRules(rel, true) {
 				return fs.SkipDir
+			}
+			// 进入未跳过的子目录时，顺带加载其局部 .gitignore（例如前端子模块）
+			if nested := readGitignore(path, rel); len(nested) > 0 {
+				set.ignores = append(set.ignores, nested...)
 			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if set.ignored(rel) {
+		if set.matchesIgnoreRules(rel, false) {
 			return nil
 		}
 
@@ -167,6 +205,44 @@ func (f *FileSet) Exists(rel string) bool {
 	return err == nil
 }
 
+// IsIgnored 报告某路径是否应被忽略（命中默认跳过目录、.gitignore 或项目自定义忽略规则）
+//
+// 供外部 linter（如 gitleaks dir）与引擎兜底过滤复用，保证外部分析器与内置 FileSet
+// 遵循同一套忽略口径
+func (f *FileSet) IsIgnored(rel string) bool {
+	if f == nil {
+		return false
+	}
+	if filepath.IsAbs(rel) && f.root != "" {
+		if r, err := filepath.Rel(f.root, rel); err == nil && !strings.HasPrefix(r, "..") {
+			rel = r
+		}
+	}
+	norm, isDir := normalizeRelPath(rel)
+	if norm == "" {
+		return false
+	}
+	if hasDefaultSkipDir(norm, isDir) {
+		return true
+	}
+	return f.matchesIgnoreRules(norm, isDir)
+}
+
+// FilterOutIgnoredIssues 剔除指向已忽略路径的问题，保留业务代码与项目级发现（File 为空）
+func FilterOutIgnoredIssues(files *FileSet, issues []Issue) []Issue {
+	if files == nil || len(issues) == 0 {
+		return issues
+	}
+	out := make([]Issue, 0, len(issues))
+	for _, issue := range issues {
+		if issue.File != "" && files.IsIgnored(issue.File) {
+			continue
+		}
+		out = append(out, issue)
+	}
+	return out
+}
+
 // Read 返回集合中某文件的内容，上限为 maxBytes，以约束病态输入下的内存占用
 func (f *FileSet) Read(fi FileInfo, maxBytes int64) ([]byte, error) {
 	if maxBytes > 0 && fi.Size > maxBytes {
@@ -198,82 +274,189 @@ func shouldSkipDir(name, rel string) bool {
 	return false
 }
 
-// readGitignore 在存在时从 .gitignore 加载忽略模式
-func readGitignore(root string) []string {
-	fh, err := os.Open(filepath.Join(root, ".gitignore"))
-	if err != nil {
-		return nil
-	}
-	// 只读文件，关闭失败不影响已经读出的内容
-	defer func() { _ = fh.Close() }()
-
-	var patterns []string
-	scanner := bufio.NewScanner(fh)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		patterns = append(patterns, strings.TrimPrefix(line, "/"))
-	}
-	return patterns
-}
-
-// ignored 报告某路径是否匹配已加载的忽略模式
+// hasDefaultSkipDir 检查相对路径中是否包含 defaultSkipDirs 定义的跳过目录段
 //
-// 这是 gitignore 语义的一个务实子集，精确名字、目录前缀和 `*` 通配符。它的存在
-// 是为了把明显无关的文件挡在报告之外，而不是做一个忠实的 gitignore 实现
-func (f *FileSet) ignored(rel string) bool {
-	if len(f.ignores) == 0 {
-		return false
+// 对文件路径只检查父目录段（避免误伤与目录同名的普通文件），对目录路径则包含末段
+func hasDefaultSkipDir(norm string, isDir bool) bool {
+	parts := strings.Split(norm, "/")
+	limit := len(parts) - 1
+	if isDir {
+		limit = len(parts)
 	}
-	rel = strings.TrimSuffix(filepath.ToSlash(rel), "/")
-	if rel == "" {
-		return false
-	}
-	base := rel
-	if i := strings.LastIndex(rel, "/"); i >= 0 {
-		base = rel[i+1:]
-	}
-
-	for _, p := range f.ignores {
-		if p == "" {
-			continue
-		}
-		dirOnly := strings.HasSuffix(p, "/")
-		p = strings.TrimSuffix(p, "/")
-
-		if dirOnly && !strings.Contains(rel, "/") && !strings.HasSuffix(filepath.ToSlash(rel), "/") {
-			// "build/" 这种只针对目录的模式，也能匹配树中更深处同名的目录
-			if base == p {
-				return true
-			}
-			continue
-		}
-		if matchIgnorePattern(p, rel) {
+	for i := 0; i < limit; i++ {
+		if skip, ok := defaultSkipDirs[parts[i]]; ok && skip {
 			return true
 		}
 	}
 	return false
 }
 
-func matchIgnorePattern(pattern, rel string) bool {
-	if before, ok := strings.CutSuffix(pattern, "*"); ok {
-		return strings.HasPrefix(rel, before)
+// normalizeRelPath 统一斜杠与前导 ./，并返回原始路径是否以 / 结尾（指示目录）
+func normalizeRelPath(rel string) (string, bool) {
+	s := strings.TrimSpace(rel)
+	if s == "" {
+		return "", false
 	}
-	if after, ok := strings.CutPrefix(pattern, "*"); ok {
-		return strings.HasSuffix(rel, after)
+	s = strings.ReplaceAll(s, "\\", "/")
+	isDir := strings.HasSuffix(s, "/")
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
 	}
-	if pattern == rel {
-		return true
+	s = strings.TrimPrefix(s, "/")
+	s = strings.TrimSuffix(s, "/")
+	if s == "." {
+		return "", isDir
 	}
-	// 裸名字在任意深度都匹配
-	if !strings.Contains(pattern, "/") {
-		for part := range strings.SplitSeq(rel, "/") {
-			if part == pattern {
+	return s, isDir
+}
+
+// readGitignore 在存在时从 dir/.gitignore 加载忽略规则
+func readGitignore(dir, baseDir string) []ignoreRule {
+	fh, err := os.Open(filepath.Join(dir, ".gitignore"))
+	if err != nil {
+		return nil
+	}
+	// 只读文件，关闭失败不影响已经读出的内容
+	defer func() { _ = fh.Close() }()
+
+	var rules []ignoreRule
+	scanner := bufio.NewScanner(fh)
+	for scanner.Scan() {
+		if r, ok := parseIgnoreRule(scanner.Text(), baseDir); ok {
+			rules = append(rules, r)
+		}
+	}
+	return rules
+}
+
+// parseIgnoreRule 解析单条 gitignore / 自定义忽略模式
+func parseIgnoreRule(raw, baseDir string) (ignoreRule, bool) {
+	line := strings.TrimSpace(raw)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return ignoreRule{}, false
+	}
+
+	var r ignoreRule
+	r.baseDir = baseDir
+
+	if strings.HasPrefix(line, "!") {
+		r.negated = true
+		line = strings.TrimPrefix(line, "!")
+	}
+	if line == "" {
+		return ignoreRule{}, false
+	}
+
+	if strings.HasSuffix(line, "/") {
+		r.dirOnly = true
+		line = strings.TrimSuffix(line, "/")
+	}
+	if strings.HasPrefix(line, "/") {
+		r.anchored = true
+		line = strings.TrimPrefix(line, "/")
+	}
+	if line == "" {
+		return ignoreRule{}, false
+	}
+	// 按 gitignore 规范，包含内部斜杠的模式同样锚定到所在目录根
+	if strings.Contains(line, "/") {
+		r.anchored = true
+	}
+	r.pattern = line
+	return r, true
+}
+
+// matchesIgnoreRules 按规则顺序求值，先应用 .gitignore 再应用项目自定义规则
+// 后面的否定规则（!）可以重新放行先前命中的路径
+func (f *FileSet) matchesIgnoreRules(norm string, isDir bool) bool {
+	if (len(f.ignores) == 0 && len(f.customIgnores) == 0) || norm == "" {
+		return false
+	}
+	ignored := false
+	for _, rule := range f.ignores {
+		if rule.matches(norm, isDir) {
+			ignored = !rule.negated
+		}
+	}
+	for _, rule := range f.customIgnores {
+		if rule.matches(norm, isDir) {
+			ignored = !rule.negated
+		}
+	}
+	return ignored
+}
+
+// matches 报告单条规则是否命中相对路径 norm
+func (r ignoreRule) matches(norm string, isDir bool) bool {
+	target := norm
+	if r.baseDir != "" {
+		prefix := r.baseDir + "/"
+		if !strings.HasPrefix(norm, prefix) {
+			return false
+		}
+		target = strings.TrimPrefix(norm, prefix)
+	}
+	if target == "" {
+		return false
+	}
+
+	// 构造祖先目录列表（不含自身）：dirOnly 规则和正向规则可通过祖先目录命中其下所有文件
+	parts := strings.Split(target, "/")
+	if r.dirOnly || !r.negated {
+		for i := 1; i < len(parts); i++ {
+			ancestor := strings.Join(parts[:i], "/")
+			if matchIgnoreTarget(r.pattern, r.anchored, ancestor) {
 				return true
 			}
 		}
 	}
-	return false
+	if r.dirOnly && !isDir {
+		return false
+	}
+	return matchIgnoreTarget(r.pattern, r.anchored, target)
+}
+
+func matchIgnoreTarget(pattern string, anchored bool, target string) bool {
+	if anchored {
+		return matchPathGlob(pattern, target)
+	}
+	return matchPathGlob(pattern, target) || matchPathGlob(pattern, path.Base(target))
+}
+
+// matchPathGlob 支持单段通配符（*、?、[...]）与多段 ** 通配符的路径匹配
+func matchPathGlob(pattern, target string) bool {
+	if !strings.Contains(pattern, "**") {
+		ok, err := path.Match(pattern, target)
+		return err == nil && ok
+	}
+	return matchGlobSegments(strings.Split(pattern, "/"), strings.Split(target, "/"))
+}
+
+func matchGlobSegments(pat, segs []string) bool {
+	for len(pat) > 0 {
+		if pat[0] == "**" {
+			for len(pat) > 1 && pat[1] == "**" {
+				pat = pat[1:]
+			}
+			if len(pat) == 1 {
+				return true
+			}
+			for i := 0; i <= len(segs); i++ {
+				if matchGlobSegments(pat[1:], segs[i:]) {
+					return true
+				}
+			}
+			return false
+		}
+		if len(segs) == 0 {
+			return false
+		}
+		ok, err := path.Match(pat[0], segs[0])
+		if err != nil || !ok {
+			return false
+		}
+		pat = pat[1:]
+		segs = segs[1:]
+	}
+	return len(segs) == 0
 }

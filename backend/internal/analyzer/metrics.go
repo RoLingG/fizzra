@@ -83,7 +83,7 @@ func (a *MetricsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	// 都适用，下面那趟 AST 遍历才是需要按语言解析器的部分
 	sourceFiles := metricsFiles(actx)
 	for _, fi := range sourceFiles {
-		if err := actx.Context.Err(); err != nil {
+		if err := actx.Err(); err != nil {
 			return issues, err
 		}
 
@@ -134,8 +134,13 @@ func (a *MetricsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 			IsTest: isTest,
 		})
 
+		skipTestMetrics := actx.IgnoreTests && (isTest || IsTestPath(actx.ProjectLanguage, fi.Rel))
+
 		// Go 用 AST 精确计算；其余语言走词法近似，结果标记为估算值
 		if actx.ProjectLanguage != "" && actx.ProjectLanguage != modelLanguageGo {
+			if skipTestMetrics {
+				continue
+			}
 			for _, fn := range approxComplexity(fi.Rel, string(raw), approxRules) {
 				functions = append(functions, ComplexFunction{
 					File:       fi.Rel,
@@ -187,6 +192,9 @@ func (a *MetricsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 			}
 			if isTest {
 				testFunctions++
+			}
+			if skipTestMetrics {
+				return true
 			}
 
 			start := fileSet.Position(fn.Pos()).Line
@@ -499,7 +507,7 @@ func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []Duplicate
 
 	syntax := metricsSyntaxFor(actx.ProjectLanguage)
 	for _, fi := range metricsFiles(actx) {
-		if syntax.isTestFile(fi.Rel) {
+		if syntax.isTestFile(fi.Rel) || (actx.IgnoreTests && IsTestPath(actx.ProjectLanguage, fi.Rel)) {
 			continue
 		}
 		raw, err := actx.Files.Read(fi, 2<<20)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -108,17 +109,17 @@ func (a *GitleaksAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		return nil, fmt.Errorf("parse gitleaks output: %w", err)
 	}
 
-	return parseGitleaksFindings(findings, actx.ProjectPath, a.Name(), redact), nil
+	return parseGitleaksFindings(findings, actx.ProjectPath, a.Name(), redact, actx.Files), nil
 }
 
-func parseGitleaksFindings(findings []gitleaksFinding, projectPath, analyzerName string, redact bool) []Issue {
+func parseGitleaksFindings(findings []gitleaksFinding, projectPath, analyzerName string, redact bool, files *FileSet) []Issue {
 	issues := make([]Issue, 0, len(findings))
 	for _, f := range findings {
 		rel := relToProject(f.File, projectPath)
 		if rel == "" {
 			rel = strings.ReplaceAll(strings.TrimSpace(f.File), "\\", "/")
 		}
-		if shouldSkipGitleaksPath(rel) {
+		if (files != nil && files.IsIgnored(rel)) || shouldSkipGitleaksPath(rel) {
 			continue
 		}
 
@@ -149,14 +150,29 @@ func parseGitleaksFindings(findings []gitleaksFinding, projectPath, analyzerName
 	return issues
 }
 
+// gitleaksSkipExts 绝不应被当作源码密钥扫描的二进制、归档与媒体后缀
+var gitleaksSkipExts = map[string]bool{
+	".phar": true, ".exe": true, ".dll": true, ".so": true, ".dylib": true,
+	".zip": true, ".tar": true, ".gz": true, ".tgz": true, ".bz2": true,
+	".xz": true, ".7z": true, ".rar": true, ".jar": true, ".war": true,
+	".ear": true, ".class": true, ".pyc": true, ".pyo": true, ".wasm": true,
+	".pdf": true, ".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
+	".bmp": true, ".ico": true, ".webp": true, ".woff": true, ".woff2": true,
+	".ttf": true, ".eot": true, ".otf": true, ".db": true, ".sqlite": true,
+	".sqlite3": true, ".pdb": true, ".a": true, ".o": true, ".lib": true,
+}
+
+// shouldSkipGitleaksPath 兜底跳过默认构建/工具目录及二进制归档文件，即使未传 FileSet 也能过滤
 func shouldSkipGitleaksPath(rel string) bool {
-	lower := strings.ToLower(rel)
-	for _, seg := range []string{"node_modules/", "/node_modules/", ".git/", "/.git/", "vendor/", "/vendor/", "dist/", "/dist/"} {
-		if strings.HasPrefix(lower, seg) || strings.Contains(lower, seg) {
-			return true
-		}
+	norm, isDir := normalizeRelPath(rel)
+	if norm == "" {
+		return false
 	}
-	return false
+	if hasDefaultSkipDir(strings.ToLower(norm), isDir) {
+		return true
+	}
+	ext := strings.ToLower(path.Ext(norm))
+	return gitleaksSkipExts[ext]
 }
 
 // mapGitleaksSeverity 将高置信度云平台凭据和私钥归为 critical，其余密钥归为 error

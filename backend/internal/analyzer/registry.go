@@ -325,6 +325,18 @@ func ReadinessForLanguage(registry *Registry, avail *Availability, lang string) 
 	return out
 }
 
+// ReadinessForProject 只返回对指定语言与框架有效的分析器的就绪情况
+func ReadinessForProject(registry *Registry, avail *Availability, lang, kind string) []AnalyzerReadiness {
+	all := Readiness(registry, avail)
+	out := make([]AnalyzerReadiness, 0, len(all))
+	for _, item := range all {
+		if AppliesToProject(registry.byName(item.Name), lang, kind) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
 // ReadinessInProject 在按语言过滤之外，再让实现了 ProjectScoped 的分析器用项目
 // 自身的条件重新判定一次可用性
 //
@@ -333,8 +345,8 @@ func ReadinessForLanguage(registry *Registry, avail *Availability, lang string) 
 // 不修正的话，预检会对一个没装 biome 的项目报告「一切就绪」，用户点下扫描才提示「工具缺失」
 //
 // 判定是双向的，ProjectScoped 说不可用就一定不可用，即使全局探测说就绪
-func ReadinessInProject(registry *Registry, avail *Availability, lang, projectPath string) []AnalyzerReadiness {
-	out := ReadinessForLanguage(registry, avail, lang)
+func ReadinessInProject(registry *Registry, avail *Availability, lang, kind, projectPath string) []AnalyzerReadiness {
+	out := ReadinessForProject(registry, avail, lang, kind)
 	var runner Runner
 	if avail != nil {
 		runner = avail.runner

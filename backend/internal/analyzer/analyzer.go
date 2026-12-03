@@ -93,8 +93,7 @@ type ProjectScoped interface {
 //
 // 不实现该接口的分析器对每个项目都运行，这对与语言无关的检查是正确的默认（行数统计、密钥扫描）
 type LanguageScoped interface {
-	// Languages 返回该分析器处理的语种标识，取值同 model.Language*
-	// 空切片表示「所有语言」
+	// Languages 返回该分析器处理的语种标识，取值同 model.Language* 空切片表示「所有语言」
 	Languages() []string
 }
 
@@ -110,7 +109,7 @@ func AnalyzerLanguages(a Analyzer) []string {
 
 // AppliesToLanguage 报告某分析器是否应对某语言运行
 //
-// 语言列表为 nil 或空表示该分析器与语言无关。lang 为空（项目字段未设置）时
+// 语言列表为 nil 或空表示该分析器与语言无关。lang 为空时
 // 匹配一切，这样一个配置有误的项目会跑全套，而不是静默什么都不跑
 func AppliesToLanguage(a Analyzer, lang string) bool {
 	langs := AnalyzerLanguages(a)
@@ -120,10 +119,43 @@ func AppliesToLanguage(a Analyzer, lang string) bool {
 	return slices.Contains(langs, lang)
 }
 
+// KindScoped 可选接口，供只处理特定框架（如 Wails）的分析器实现
+//
+// 框架与语言正交：普通 Go 项目与 Wails 项目的语言都是 go，但只有框架为 wails 的
+// 项目才应运行 Wails 专项检查。未实现该接口的分析器默认不限定框架
+type KindScoped interface {
+	// Kinds 返回该分析器适用的框架标识，空切片表示不限定框架
+	Kinds() []string
+}
+
+// AnalyzerKinds 报告分析器适用的框架，未实现 KindScoped 返回 nil
+func AnalyzerKinds(a Analyzer) []string {
+	if ks, ok := a.(KindScoped); ok {
+		return ks.Kinds()
+	}
+	return nil
+}
+
+// AppliesToKind 报告某分析器是否应对某框架运行
+//
+// 未限定框架的分析器始终返回 true，限定了框架的则必须显式命中 kind（空 kind 不匹配）
+func AppliesToKind(a Analyzer, kind string) bool {
+	kinds := AnalyzerKinds(a)
+	if len(kinds) == 0 {
+		return true
+	}
+	return kind != "" && slices.Contains(kinds, kind)
+}
+
+// AppliesToProject 报告某分析器是否应对指定语言与框架的项目运行
+func AppliesToProject(a Analyzer, lang, kind string) bool {
+	return AppliesToLanguage(a, lang) && AppliesToKind(a, kind)
+}
+
 // analyzerAvailableIn  ProjectScoped 的共用实现
 // PATH 上有就算有，否则看项目本地的 node_modules/.bin
 //
-// 两个位置对应两种安装方式，全局装的在 PATH 上，装进项目的在 devDependencies 里。
+// 两个位置对应两种安装方式，全局装的在 PATH 上，装进项目的在 devDependencies 里
 // 前者自然可用，后者才是 ProjectScoped 要解决的场景
 func analyzerAvailableIn(projectPath string, runner Runner, name string) bool {
 	if lookPathAny(runner, name, name+".exe", name+".cmd") {
@@ -181,6 +213,11 @@ type phpOnly struct{}
 
 func (phpOnly) Languages() []string { return []string{modelLanguagePHP} }
 
+// wailsOnly Wails 框架专项分析器的标记
+type wailsOnly struct{}
+
+func (wailsOnly) Kinds() []string { return []string{modelKindWails} }
+
 // modelLanguageGo 对应 model.LanguageGo
 //
 // 这里是复制的常量而不是导入，分析器包刻意不导入 model，插件因此不依赖持久层。
@@ -207,6 +244,9 @@ const modelLanguageCpp = "cpp"
 
 // modelLanguagePHP 对应 model.LanguagePHP，原因同上
 const modelLanguagePHP = "php"
+
+// modelKindWails 对应 model.ProjectKindWails，原因同上
+const modelKindWails = "wails"
 
 // Issue 面向分析器的发现视图
 //
@@ -304,6 +344,8 @@ type Context struct {
 	// 与 Options 分开暴露，因为它是全局策略而不是某个分析器的开关，也因为它
 	// 要防的失败是看不见的，扫描器在离网机器上去连网络不会报错，会一直卡到 socket 超时
 	Offline bool
+	// IgnoreTests 为 true 时，跳过项目内的测试文件，不产生测试文件的问题与复杂度/重复度告警
+	IgnoreTests bool
 }
 
 // Option 返回某分析器某个键的配置值
@@ -460,6 +502,25 @@ func (r *Registry) NewForLanguage(names []string, lang string) ([]Analyzer, erro
 	return out, nil
 }
 
+// NewForProject 实例化指定的分析器中适用于指定语言与框架的那些
+//
+// 引擎在项目维度解析分析器时应使用该入口，保证框架专项分析器（如 wails）不会
+// 在普通项目上误触发，同时未知名称仍原样报错
+func (r *Registry) NewForProject(names []string, lang, kind string) ([]Analyzer, error) {
+	all, err := r.New(names)
+	if err != nil {
+		return all, err
+	}
+
+	out := make([]Analyzer, 0, len(all))
+	for _, a := range all {
+		if AppliesToProject(a, lang, kind) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
 // SkippedForLanguage 列出对某语言不会运行的已注册分析器，调用方因此能解释空扫描
 func (r *Registry) SkippedForLanguage(lang string) []string {
 	r.mu.RLock()
@@ -468,6 +529,20 @@ func (r *Registry) SkippedForLanguage(lang string) []string {
 	var out []string
 	for _, n := range r.order {
 		if !AppliesToLanguage(r.factories[n](), lang) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// SkippedForProject 列出对指定语言与框架不会运行的已注册分析器
+func (r *Registry) SkippedForProject(lang, kind string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	var out []string
+	for _, n := range r.order {
+		if !AppliesToProject(r.factories[n](), lang, kind) {
 			out = append(out, n)
 		}
 	}
@@ -487,6 +562,7 @@ func (r *Registry) Describe() []Descriptor {
 			Category:  "lint",
 			Requires:  []string{},
 			Languages: AnalyzerLanguages(a),
+			Kinds:     AnalyzerKinds(a),
 		}
 		if desc, ok := a.(Describable); ok {
 			d.Description = desc.Description()
@@ -529,6 +605,8 @@ type Descriptor struct {
 	Requires    []string `json:"requires"`
 	// Languages 列出该分析器处理的语种，为空表示全部
 	Languages []string `json:"languages,omitempty"`
+	// Kinds 列出该分析器限定的框架（如 ["wails"]），为空表示不限定框架
+	Kinds []string `json:"kinds,omitempty"`
 	// Options 列出可调设置，没有时为空
 	Options []DescriptorOption `json:"options,omitempty"`
 }

@@ -22,6 +22,10 @@ type Project struct {
 
 	// DefaultAnalyzers 固定该项目的分析器集合，为空表示用注册表的默认值
 	DefaultAnalyzers MultiString `json:"defaultAnalyzers" gorm:"type:text"`
+	// IgnoreTests 为 true 时，扫描该项目会忽略测试文件产生的问题与复杂度/重复度告警
+	IgnoreTests bool `json:"ignoreTests" gorm:"default:false"`
+	// IgnorePaths 项目级自定义忽略路径模式（按 gitignore 语法，每项一条），与 .gitignore 协同生效
+	IgnorePaths MultiString `json:"ignorePaths" gorm:"type:text"`
 
 	LastAnalysisID string    `json:"lastAnalysisId" gorm:"size:64"`
 	CreatedAt      time.Time `json:"createdAt"`

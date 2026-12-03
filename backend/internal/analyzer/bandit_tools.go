@@ -137,7 +137,7 @@ func (a *BanditAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	}(tmpDir)
 
 	reportPath := filepath.Join(tmpDir, "bandit-report.json")
-	includeTests := actx.OptionBool(a.Name(), "includeTests", false)
+	includeTests := !actx.IgnoreTests && actx.OptionBool(a.Name(), "includeTests", false)
 	args := banditArgs(inv.args, reportPath, includeTests)
 
 	out, runErr := actx.Runner.Run(actx.Context, actx.ProjectPath, inv.name, args...)

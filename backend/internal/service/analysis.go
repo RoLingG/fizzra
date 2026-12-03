@@ -32,13 +32,28 @@ func (s *Service) StartAnalysis(ctx context.Context, in StartAnalysisInput) (*mo
 	}
 
 	// 现在就解析分析器集合，非法的名字因此在请求时就失败
-	analyzers, err := s.Registry.New(pickAnalyzers(in.Analyzers, project.DefaultAnalyzers, s.Cfg.ScanSnapshot().EnabledAnalyzers))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
-	}
-	names := make([]string, 0, len(analyzers))
-	for _, a := range analyzers {
-		names = append(names, a.Name())
+	// 跟随默认集（picked 为空）时按项目语言与框架筛选，避免把其他语言或框架专项分析器
+	// 写入 analysis.Analyzers 并在扫描结束后误报为「已跳过」
+	picked := pickAnalyzers(in.Analyzers, project.DefaultAnalyzers, s.Cfg.ScanSnapshot().EnabledAnalyzers)
+	var names []string
+	if len(picked) > 0 {
+		analyzers, err := s.Registry.New(picked)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+		}
+		names = make([]string, 0, len(analyzers))
+		for _, a := range analyzers {
+			names = append(names, a.Name())
+		}
+	} else {
+		analyzers, err := s.Registry.NewForProject(nil, project.Language, project.Kind)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+		}
+		names = make([]string, 0, len(analyzers))
+		for _, a := range analyzers {
+			names = append(names, a.Name())
+		}
 	}
 
 	trigger := in.Trigger

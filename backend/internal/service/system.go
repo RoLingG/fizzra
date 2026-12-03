@@ -375,7 +375,13 @@ func (s *Service) ScanPreflight(ctx context.Context, projectID string) (*ScanPre
 	}
 
 	lang := project.Language
-	readiness := analyzer.ReadinessInProject(s.Registry, s.Avail, lang, project.LocalPath)
+	readiness := analyzer.ReadinessInProject(s.Registry, s.Avail, lang, project.Kind, project.LocalPath)
+	// 项目已固定自定义分析器集合时，预检只检查用户选中的那些，不对已取消勾选的工具弹缺失提醒
+	selected := pickAnalyzers(nil, project.DefaultAnalyzers, s.Cfg.ScanSnapshot().EnabledAnalyzers)
+	selectedSet := make(map[string]bool, len(selected))
+	for _, name := range selected {
+		selectedSet[name] = true
+	}
 
 	out := &ScanPreflight{
 		Project:   project.Name,
@@ -384,6 +390,9 @@ func (s *Service) ScanPreflight(ctx context.Context, projectID string) (*ScanPre
 		Blocked:   make([]BlockedAnalyzer, 0),
 	}
 	for _, item := range readiness {
+		if len(selectedSet) > 0 && !selectedSet[item.Name] {
+			continue
+		}
 		if item.Ready {
 			out.Analyzers = append(out.Analyzers, item.Name)
 			continue

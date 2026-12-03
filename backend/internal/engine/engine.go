@@ -267,7 +267,7 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	analysis.Path = projectPath
 
 	e.setProgress(analysisID, project.ID, 10, "indexing files")
-	fileSet, err := analyzer.NewFileSet(projectPath)
+	fileSet, err := analyzer.NewFileSetWithIgnores(projectPath, project.IgnorePaths)
 	if err != nil {
 		return finish(analysis, fmt.Errorf("index project files: %w", err))
 	}
@@ -293,6 +293,7 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		Runner:          runner,
 		Files:           fileSet,
 		Offline:         scan.Offline,
+		IgnoreTests:     project.IgnoreTests,
 		Options: func(analyzerName, key string) (string, bool) {
 			opts, ok := scan.AnalyzerOptions[analyzerName]
 			if !ok {
@@ -306,11 +307,11 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		actx.Rules = ruleAdapter{inner: engine}
 	}
 
-	analyzers, excluded, err := e.resolveAnalyzers(scan, analysis, project.Language)
+	analyzers, excluded, err := e.resolveAnalyzers(scan, analysis, project.Language, project.Kind)
 	if err != nil {
 		// 记下为什么什么都没跑。只返回错误会把分析标为失败却丢掉细节，而没有原因的
 		// 失败与崩溃无法区分。读者需要知道分析器存在，只是都不适用于这门语言
-		if skipped := e.Registry.SkippedForLanguage(project.Language); len(skipped) > 0 {
+		if skipped := e.Registry.SkippedForProject(project.Language, project.Kind); len(skipped) > 0 {
 			analysis.Incomplete = true
 			analysis.NoAnalyzerRan = true
 			analysis.SkippedAnalyzers = skipped
@@ -339,6 +340,18 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 
 	e.setProgress(analysisID, project.ID, 80, "saving results")
 	merged := analyzer.Aggregate(results)
+	beforeIgnored := len(merged)
+	merged = analyzer.FilterOutIgnoredIssues(fileSet, merged)
+	if dropped := beforeIgnored - len(merged); dropped > 0 {
+		log.Info("filtered issues in ignored paths", "dropped", dropped)
+	}
+	if project.IgnoreTests {
+		before := len(merged)
+		merged = analyzer.FilterOutTestIssues(project.Language, merged)
+		if dropped := before - len(merged); dropped > 0 {
+			log.Info("filtered issues in test files", "dropped", dropped)
+		}
+	}
 
 	// 落库前对照项目历史标记新增与既有
 	baseline, err := e.Data.Issues().FingerprintsByProject(project.ID, 20)
@@ -561,10 +574,10 @@ func (e *Engine) runAnalyzers(actx *analyzer.Context, scan config.ScanConfig, an
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
-			case <-actx.Context.Done():
+			case <-actx.Done():
 				results[idx] = analyzer.AnalysisResult{
 					Analyzer: an.Name(),
-					Err:      actx.Context.Err(),
+					Err:      actx.Err(),
 				}
 				advance(an.Name())
 				return
@@ -720,18 +733,18 @@ func (e *Engine) prepareSources(ctx context.Context, project *model.Project, log
 	return dest, nil
 }
 
-// resolveAnalyzers 实例化分析上指定的分析器，只保留适用于该项目语言的
+// resolveAnalyzers 实例化分析上指定的分析器，只保留适用于该项目语言与框架的
 //
-// 显式指定的列表同样要过滤，在 Rust 项目上固定 gofmt 不应让它运行
+// 显式指定的列表同样要过滤，在 Rust 项目上固定 gofmt 或在纯 Go 项目上固定 wails 不应让它运行
 //
-// 第二个返回值是因语言不符被丢弃的名字及原因。它们不会进入 results，跳过统计因此
+// 第二个返回值是因语言或框架不符被丢弃的名字及原因。它们不会进入 results，跳过统计因此
 // 看不到，若不带出去，被请求却被丢弃的分析器与从未被请求的无法区分
-func (e *Engine) resolveAnalyzers(scan config.ScanConfig, analysis *model.Analysis, lang string) ([]analyzer.Analyzer, []analyzer.AnalysisResult, error) {
+func (e *Engine) resolveAnalyzers(scan config.ScanConfig, analysis *model.Analysis, lang, kind string) ([]analyzer.Analyzer, []analyzer.AnalysisResult, error) {
 	names := []string(analysis.Analyzers)
 	if len(names) == 0 {
 		names = scan.EnabledAnalyzers
 	}
-	analyzers, err := e.Registry.NewForLanguage(names, lang)
+	analyzers, err := e.Registry.NewForProject(names, lang, kind)
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve analyzers: %w", err)
 	}
@@ -746,17 +759,23 @@ func (e *Engine) resolveAnalyzers(scan config.ScanConfig, analysis *model.Analys
 		if kept[name] {
 			continue
 		}
-		// 未知名字上面已由 NewForLanguage 报错，剩下的是因语言不符被丢弃的
+		// 未知名字上面已由 NewForProject 报错，剩下的是因语言或框架不符被丢弃的
+		reason := fmt.Sprintf("does not apply to %s projects", lang)
+		if inst, instErr := e.Registry.New([]string{name}); instErr == nil && len(inst) == 1 {
+			if analyzer.AppliesToLanguage(inst[0], lang) && !analyzer.AppliesToKind(inst[0], kind) {
+				reason = fmt.Sprintf("only applies to %s projects", strings.Join(analyzer.AnalyzerKinds(inst[0]), "/"))
+			}
+		}
 		excluded = append(excluded, analyzer.AnalysisResult{
 			Analyzer:   name,
 			Skipped:    true,
-			SkipReason: fmt.Sprintf("does not apply to %s projects", lang),
+			SkipReason: reason,
 		})
 	}
 
 	if len(analyzers) == 0 {
-		// 区分「一个都没选」与「全被语言过滤掉」，后者发生在该语言还没有分析器时，调用方据此报不完整而不是干净
-		skipped := e.Registry.SkippedForLanguage(lang)
+		// 区分「一个都没选」与「全被语言或框架过滤掉」，调用方据此报不完整而不是干净
+		skipped := e.Registry.SkippedForProject(lang, kind)
 		if len(skipped) > 0 {
 			return nil, nil, fmt.Errorf("no analyzers apply to language %q (registered: %v)", lang, skipped)
 		}

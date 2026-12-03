@@ -56,7 +56,7 @@ func (a *CustomAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 	}
 
 	for _, fi := range files {
-		if err := actx.Context.Err(); err != nil {
+		if err := actx.Err(); err != nil {
 			return issues, err
 		}
 		content, err := actx.Files.Read(fi, 2<<20)
@@ -91,7 +91,10 @@ func (a *CustomAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 //
 // 与上面基于规则的扫描不同，这些检查需要全项目上下文，wails.json 存不存在会
 // 影响一条运行时 API 发现的严重级别，而绑定分析需要解析 main 包
-type WailsAnalyzer struct{ goOnly }
+type WailsAnalyzer struct {
+	goOnly
+	wailsOnly
+}
 
 // NewWailsAnalyzer 构造该分析器
 func NewWailsAnalyzer() Analyzer { return &WailsAnalyzer{} }
@@ -107,6 +110,10 @@ func (a *WailsAnalyzer) Requires() []string { return nil }
 
 // AnalyzeWithContext 运行 Wails 专项检查
 func (a *WailsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
+	// 兜底门控，即使绕过注册表直接调用，非 Wails 项目也不应执行 Wails 专项检查
+	if actx.ProjectKind != model.ProjectKindWails {
+		return nil, ErrNothingToCheck("wails analyzer only applies to Wails projects")
+	}
 	chk := newWailsChecker(actx, a.Name())
 	return chk.Run()
 }
@@ -125,23 +132,35 @@ func normalizeSeverity(s string) string {
 //
 // 无法识别的语言回退到 Go，与工具其余部分一致
 func rulesFiles(actx *Context) []FileInfo {
+	var files []FileInfo
 	switch actx.ProjectLanguage {
 	case modelLanguagePython:
-		return actx.Files.WithExt(".py", ".pyi")
+		files = actx.Files.WithExt(".py", ".pyi")
 	case modelLanguageRust:
-		return actx.Files.WithExt(".rs")
+		files = actx.Files.WithExt(".rs")
 	case modelLanguageJavaScript:
-		return actx.Files.WithExt(".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
+		files = actx.Files.WithExt(".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
 	case modelLanguageJava:
-		return actx.Files.WithExt(".java")
+		files = actx.Files.WithExt(".java")
 	case modelLanguageCSharp:
-		return actx.Files.WithExt(".cs")
+		files = actx.Files.WithExt(".cs")
 	case modelLanguageCpp:
 		// 不含头文件：真实项目里 .h 大量是纯声明，扫进来只会稀释规则命中
-		return actx.Files.WithExt(".cc", ".cpp", ".cxx")
+		files = actx.Files.WithExt(".cc", ".cpp", ".cxx")
 	case modelLanguagePHP:
-		return actx.Files.WithExt(".php")
+		files = actx.Files.WithExt(".php")
 	default:
-		return actx.Files.GoFiles()
+		files = actx.Files.GoFiles()
 	}
+	if !actx.IgnoreTests {
+		return files
+	}
+	filtered := make([]FileInfo, 0, len(files))
+	for _, fi := range files {
+		if IsTestPath(actx.ProjectLanguage, fi.Rel) {
+			continue
+		}
+		filtered = append(filtered, fi)
+	}
+	return filtered
 }
