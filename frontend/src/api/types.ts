@@ -37,6 +37,8 @@ export interface Project {
   kind: ProjectKind | string
   color: string
   defaultAnalyzers: string[] | null
+  ignoreTests?: boolean
+  ignorePaths?: string[] | null
   lastAnalysisId: string
   createdAt: string
   updatedAt: string
@@ -275,6 +277,8 @@ export interface AnalyzerReadiness {
   missingTools: string[] | null
   /** 适用的语言，空表示与语言无关 */
   languages: string[]
+  /** 适用的框架（如 ['wails']），空或省略表示不限定框架 */
+  kinds?: string[]
   /** 由分析器声明的安装方法 */
   installHint?: string
   /** 该分析器暴露的设置，没有时为空 */
@@ -349,6 +353,8 @@ export interface CreateProjectInput {
   kind?: ProjectKind
   color?: string
   analyzers?: string[]
+  ignoreTests?: boolean
+  ignorePaths?: string[]
 }
 
 export interface IssueQuery {

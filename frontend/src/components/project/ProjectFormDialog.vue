@@ -7,7 +7,7 @@ import { storeToRefs } from 'pinia'
 
 import { projectApi, reportError } from '@/api/client'
 import type { ProjectKind, ProjectLanguage, ProjectSummary } from '@/api/types'
-import { projectFramework } from '@/api/format'
+import { analyzerAppliesToProject, projectFramework } from '@/api/format'
 import { useSystemStore } from '@/stores/system'
 
 const props = defineProps<{
@@ -106,20 +106,27 @@ function onSourceChange(type: 'local' | 'repo') {
   }
 }
 
-// 只保留适用于当前语言的分析器，空 languages 表示与语言无关
+// 只保留适用于当前语言与框架的分析器，空 languages/kinds 表示不限定
 const languageAnalyzers = computed(() =>
-  analyzers.value.filter(
-    (a) => a.languages.length === 0 || a.languages.includes(form.language),
-  ),
+  analyzers.value.filter((a) => analyzerAppliesToProject(a, form.language, form.kind)),
 )
+
+function pruneIncompatibleAnalyzers(lang: string, kind: string) {
+  form.analyzers = form.analyzers.filter((name) => {
+    const a = analyzers.value.find((x) => x.name === name)
+    return !a || analyzerAppliesToProject(a, lang, kind)
+  })
+}
 
 // 换语言后清掉不再适用分析器，否则会静默跑出一份零问题报告
 function onLanguageChange(lang: string) {
-  form.analyzers = form.analyzers.filter((name) => {
-    const a = analyzers.value.find((x) => x.name === name)
-    return !a || a.languages.length === 0 || a.languages.includes(lang)
-  })
   if (lang !== 'go') form.kind = ''
+  pruneIncompatibleAnalyzers(lang, form.kind)
+}
+
+function onKindChange(kind: ProjectKind) {
+  form.kind = kind
+  pruneIncompatibleAnalyzers(form.language, kind)
 }
 
 // 用 computed 才能在切换语言后重建
@@ -157,7 +164,7 @@ const rules = computed<FormRules>(() => ({
 function stepKind(delta: number) {
   const index = kindOptions.findIndex((option) => option.value === form.kind)
   const nextIndex = (index + delta + kindOptions.length) % kindOptions.length
-  form.kind = kindOptions[nextIndex].value
+  onKindChange(kindOptions[nextIndex].value)
   kindGroup.value?.querySelectorAll<HTMLElement>('.choice')[nextIndex]?.focus()
 }
 
@@ -341,9 +348,9 @@ async function save() {
                   role="radio"
                   :aria-checked="form.kind === option.value"
                   :tabindex="form.kind === option.value ? 0 : -1"
-                  @click="form.kind = option.value"
-                  @keydown.enter="form.kind = option.value"
-                  @keydown.space.prevent="form.kind = option.value"
+                  @click="onKindChange(option.value)"
+                  @keydown.enter="onKindChange(option.value)"
+                  @keydown.space.prevent="onKindChange(option.value)"
                 >
                   <span class="choice-radio" />
                   <div class="choice-body">

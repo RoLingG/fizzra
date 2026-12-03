@@ -10,11 +10,12 @@ import type {
   Analysis,
   BlockedAnalyzer,
   IssueStats,
+  ProjectKind,
   ProjectOverview,
   QualityGate,
   TrendPoint,
 } from '@/api/types'
-import { formatPercent, scoreClass } from '@/api/format'
+import { formatPercent, projectFramework, scoreClass } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
 import { useScanEvents } from '@/composables/useScanEvents'
 import { useScanStore } from '@/stores/scan'
@@ -74,6 +75,10 @@ watch(activeTab, async (name) => {
 // 跳过列表默认收起
 const skipsOpen = ref(false)
 const savingGate = ref(false)
+const savingIgnoreTests = ref(false)
+const savingKind = ref(false)
+const savingIgnorePaths = ref(false)
+const savingAnalyzers = ref(false)
 
 const project = computed(() => overview.value?.project ?? null)
 const latest = computed(() => overview.value?.latest ?? null)
@@ -288,6 +293,72 @@ async function saveGate(payload: Partial<QualityGate>) {
   }
 }
 
+async function toggleIgnoreTests(enabled: boolean) {
+  if (!overview.value || savingIgnoreTests.value) return
+  savingIgnoreTests.value = true
+  try {
+    const updated = await projectApi.update(props.id, { ignoreTests: enabled })
+    overview.value = { ...overview.value, project: updated }
+    ElMessage.success(enabled ? t('project.ignoreTestsEnabled') : t('project.ignoreTestsDisabled'))
+  } catch (error) {
+    reportError(error, t('errors.saveScanSettings'))
+  } finally {
+    savingIgnoreTests.value = false
+  }
+}
+
+async function changeKind(kind: ProjectKind) {
+  if (!overview.value || savingKind.value) return
+  savingKind.value = true
+  try {
+    const updated = await projectApi.update(props.id, { kind })
+    overview.value = { ...overview.value, project: updated }
+    ElMessage.success(
+      kind === 'wails' ? t('project.frameworkSavedWails') : t('project.frameworkSavedPlainGo'),
+    )
+  } catch (error) {
+    reportError(error, t('errors.saveFramework'))
+  } finally {
+    savingKind.value = false
+  }
+}
+
+async function saveAnalyzers(analyzers: string[]) {
+  if (!overview.value || savingAnalyzers.value) return
+  savingAnalyzers.value = true
+  try {
+    const updated = await projectApi.update(props.id, { analyzers })
+    overview.value = { ...overview.value, project: updated }
+    ElMessage.success(
+      analyzers.length === 0
+        ? t('project.analyzersSavedDefault')
+        : t('project.analyzersSavedCustom', { count: analyzers.length }),
+    )
+  } catch (error) {
+    reportError(error, t('errors.saveAnalyzers'))
+  } finally {
+    savingAnalyzers.value = false
+  }
+}
+
+async function saveIgnorePaths(paths: string[]) {
+  if (!overview.value || savingIgnorePaths.value) return
+  savingIgnorePaths.value = true
+  try {
+    const updated = await projectApi.update(props.id, { ignorePaths: paths })
+    overview.value = { ...overview.value, project: updated }
+    ElMessage.success(
+      paths.length === 0
+        ? t('project.ignorePathsCleared')
+        : t('project.ignorePathsSaved', { count: paths.length }),
+    )
+  } catch (error) {
+    reportError(error, t('errors.saveIgnorePaths'))
+  } finally {
+    savingIgnorePaths.value = false
+  }
+}
+
 onMounted(async () => {
   await load()
   if (inFlight.value && !scanConnected.value) schedulePoll()
@@ -313,7 +384,10 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
             <h1 class="display-sm title-name">{{ project.name }}</h1>
             <!-- 仅展示语言：kind 对非 Go 项目无意义，wails 与 Go 并列易被误读为另一门语言 -->
             <span class="lang-name">{{ languageLabel(project.language) }}</span>
-            <el-tag v-if="inFlight" type="warning" size="small" effect="dark" class="scanning-tag">
+            <el-tag v-if="project.ignoreTests" type="info" size="small" effect="plain" class="title-tag">
+              {{ t('project.ignoreTestsBadge') }}
+            </el-tag>
+            <el-tag v-if="inFlight" type="warning" size="small" effect="dark" class="title-tag">
               {{ t('project.scanning') }}
             </el-tag>
           </div>
@@ -596,7 +670,21 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
           <ProjectGateSettingsTab
             :gate="overview?.gate ?? null"
             :saving="savingGate"
+            :language="project.language"
+            :kind="projectFramework(project.kind)"
+            :local-path="project.localPath"
+            :default-analyzers="project.defaultAnalyzers ?? null"
+            :ignore-tests="Boolean(project.ignoreTests)"
+            :ignore-paths="project.ignorePaths ?? null"
+            :saving-ignore-tests="savingIgnoreTests"
+            :saving-kind="savingKind"
+            :saving-ignore-paths="savingIgnorePaths"
+            :saving-analyzers="savingAnalyzers"
             @save="saveGate"
+            @toggle-ignore-tests="toggleIgnoreTests"
+            @change-kind="changeKind"
+            @save-ignore-paths="saveIgnorePaths"
+            @save-analyzers="saveAnalyzers"
           />
         </el-tab-pane>
       </el-tabs>
@@ -808,8 +896,8 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
   font-size: 13px;
 }
 
-/* 与语言标签一起下沉，左边距已由 title-row 的 gap 提供 */
-.scanning-tag {
+/* 与语言标签和标题圆点保持同一基线下沉，左边距由 title-row 的 gap 提供 */
+.title-tag {
   margin-top: 10px;
 }
 </style>

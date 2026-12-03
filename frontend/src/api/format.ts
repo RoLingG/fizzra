@@ -1,4 +1,4 @@
-import type { GateStatus, ProjectKind, Severity } from '@/api/types'
+import type { AnalyzerReadiness, GateStatus, ProjectKind, Severity } from '@/api/types'
 
 // 纯展示函数，不依赖 i18n，需要翻译请用 useFormat
 
@@ -15,6 +15,18 @@ export const SEVERITY_ORDER: Severity[] = ['critical', 'error', 'warning', 'info
 // 项目的框架名，只认 wails
 export function projectFramework(kind: string | undefined): ProjectKind {
   return kind === 'wails' ? 'wails' : ''
+}
+
+// 判断某分析器是否适用于指定的项目语言与框架，与后端 analyzer.AppliesToProject 口径一致
+export function analyzerAppliesToProject(
+  analyzer: Pick<AnalyzerReadiness, 'languages' | 'kinds'>,
+  language: string,
+  kind: string,
+): boolean {
+  const langMatch = analyzer.languages.length === 0 || analyzer.languages.includes(language)
+  if (!langMatch) return false
+  if (!analyzer.kinds || analyzer.kinds.length === 0) return true
+  return kind !== '' && analyzer.kinds.includes(kind)
 }
 
 export function severityKey(severity: Severity | string): Severity {

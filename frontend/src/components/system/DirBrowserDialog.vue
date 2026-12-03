@@ -6,11 +6,19 @@ import { useI18n } from 'vue-i18n'
 import { ApiError, systemApi } from '@/api/client'
 import type { DirListing } from '@/api/types'
 
-const props = defineProps<{
-  open: boolean
-  initialPath: string
-  saving: boolean
-}>()
+const props = withDefaults(
+  defineProps<{
+    open: boolean
+    initialPath: string
+    saving: boolean
+    title?: string
+    highlightToolDirs?: boolean
+  }>(),
+  {
+    title: '',
+    highlightToolDirs: true,
+  },
+)
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
@@ -81,7 +89,7 @@ function confirmSelection() {
 <template>
   <el-dialog
     v-model="visible"
-    :title="t('system.dirBrowserTitle')"
+    :title="title || t('system.dirBrowserTitle')"
     width="620px"
     class="dir-browser-dialog"
   >
@@ -123,7 +131,7 @@ function confirmSelection() {
         >
           <span class="dir-browser-name mono">{{ entry.name }}</span>
           <el-tag
-            v-if="isToolDirName(entry.name)"
+            v-if="highlightToolDirs && isToolDirName(entry.name)"
             size="small"
             type="success"
             effect="plain"
