@@ -272,11 +272,6 @@ func projectProvidesAnalyzer(an Analyzer, requires []string, projectPath string)
 	return foundInProject
 }
 
-// searchToolDir 在工具目录内查找目标二进制，默认向内查 3 层子目录
-func searchToolDir(dir, name string) string {
-	return searchToolDirDepth(dir, name, maxInsideToolDirDepth)
-}
-
 // searchToolDirDepth 在已确认的工具目录内有限递归查找目标二进制
 // 每一层先查当前目录与当前目录的 bin/，再进入非噪声子目录，最多递归 maxDepth 层
 func searchToolDirDepth(dir, name string, maxDepth int) string {

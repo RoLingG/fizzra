@@ -760,10 +760,6 @@ func (c *Config) Addr() string {
 	return net.JoinHostPort(c.Server.Host, strconv.Itoa(c.Server.Port))
 }
 
-func parsePort(s string) (int, error) {
-	return parseStrictInt(s)
-}
-
 // parseStrictInt 严格解析整数字串，拒绝尾部夹带非数字字符的输入
 //
 // 环境变量里出现 "8080abc" 这种值几乎总是手滑，解析出一个前缀数字就当作有效会

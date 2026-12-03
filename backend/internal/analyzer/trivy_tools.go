@@ -193,7 +193,8 @@ func looksLikeKubernetesManifest(absPath string) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close()
+	// 只读文件，关闭失败不影响已经读出的内容
+	defer func() { _ = f.Close() }()
 
 	buf := make([]byte, 4096)
 	n, _ := f.Read(buf)

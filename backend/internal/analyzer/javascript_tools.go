@@ -189,21 +189,6 @@ func oxlintCommand(actx *Context) (oxlintInvocation, error) {
 	return oxlintInvocation{}, ErrToolUnavailable("oxlint")
 }
 
-// oxlintArgs 构造一次 oxlint 运行的参数列表（仅覆盖 vuePlugin 的快捷入口）
-//
-// 从分析器里抽出来，测试因此可以在没装 oxlint 的情况下断言它，Vue 开关有没有
-// 真正传到命令行上是值得钉住的决定，而从外部看不出来
-//
-// 不传路径参数，也不传忽略规则：调用方在后面追加显式文件列表
-func oxlintArgs(base []string, vuePlugin bool) []string {
-	return oxlintArgsWithOptions(base, func(key string, fallback bool) bool {
-		if key == "vuePlugin" {
-			return vuePlugin
-		}
-		return fallback
-	})
-}
-
 // oxlintArgsWithOptions 按所有已声明选项组组装 oxlint 参数列表
 func oxlintArgsWithOptions(base []string, optBool func(key string, fallback bool) bool) []string {
 	args := append(append([]string{}, base...), "-f", "json")
