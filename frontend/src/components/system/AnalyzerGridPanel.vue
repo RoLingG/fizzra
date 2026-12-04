@@ -17,7 +17,12 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const readyCount = computed(() => props.analyzers.filter((a) => a.ready).length)
+const globalReadyCount = computed(
+  () => props.analyzers.filter((a) => a.ready && !a.projectLocal).length,
+)
+const projectLocalCount = computed(
+  () => props.analyzers.filter((a) => a.ready && a.projectLocal).length,
+)
 
 const localizedAnalyzers = computed(() =>
   props.analyzers.map((a) => localizeAnalyzerDescription(a)),
@@ -40,7 +45,15 @@ function configuredCount(analyzer: AnalyzerReadiness): number {
     <h2 class="section-title">
       {{ t('system.analyzersHeading') }}
       <span class="muted count">
-        {{ t('system.readyOf', { ready: readyCount, total: analyzers.length }) }}
+        {{
+          projectLocalCount > 0
+            ? t('system.readyOfWithProjectLocal', {
+                ready: globalReadyCount,
+                projectLocal: projectLocalCount,
+                total: analyzers.length,
+              })
+            : t('system.readyOf', { ready: globalReadyCount, total: analyzers.length })
+        }}
       </span>
     </h2>
 
@@ -68,7 +81,21 @@ function configuredCount(analyzer: AnalyzerReadiness): number {
               />
             </el-tooltip>
           </span>
-          <el-tag :type="analyzer.ready ? 'success' : 'warning'" size="small" effect="plain">
+          <el-tooltip
+            v-if="analyzer.ready && analyzer.projectLocal"
+            placement="top"
+            :content="t('system.projectLocalHint')"
+          >
+            <el-tag type="info" size="small" effect="plain">
+              {{ t('system.projectLocal') }}
+            </el-tag>
+          </el-tooltip>
+          <el-tag
+            v-else
+            :type="analyzer.ready ? 'success' : 'warning'"
+            size="small"
+            effect="plain"
+          >
             {{ analyzer.ready ? t('system.ready') : t('system.unavailable') }}
           </el-tag>
         </div>

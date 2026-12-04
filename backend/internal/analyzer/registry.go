@@ -2,11 +2,13 @@ package analyzer
 
 import (
 	"cmp"
+	"context"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rolingg/fizzra/backend/internal/model"
 )
@@ -82,19 +84,46 @@ func (a *Availability) Probe(registry *Registry) map[string]ToolStatus {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	// 能通过模块运行器调到的分析器会自报命令，
-	// 探测反映的是扫描实际能做到什么，而不是 PATH 上直接有什么
+	// 独立二进制与 npx 代理走 LookPath，形如 `python -m <module>` 的模块调用
+	// 仅在直接二进制未命中时才做真实子进程校验，避免「装了 python 就误报 ruff 就绪」
 	seen := map[string]bool{}
 	a.tools = map[string]ToolStatus{}
 	for _, factory := range registry.factoriesSnapshot() {
-		analyzer := factory()
-		if p, ok := analyzer.(Probeable); ok {
-			for _, cmd := range p.ProbeCommands() {
-				if len(cmd) == 0 || seen[cmd[0]] {
-					continue
-				}
-				seen[cmd[0]] = true
-				a.tools[cmd[0]] = a.probeOne(cmd[0])
+		an := factory()
+		p, ok := an.(Probeable)
+		if !ok {
+			continue
+		}
+		cmds := p.ProbeCommands()
+		directFound := false
+		for _, cmd := range cmds {
+			if len(cmd) == 0 || isModuleProbe(cmd) {
+				continue
+			}
+			key := probeKey(cmd)
+			if !seen[key] {
+				seen[key] = true
+				a.tools[key] = a.probeOne(cmd[0])
+			}
+			if !isNpxProxyProbe(cmd) && a.tools[key].Available {
+				directFound = true
+			}
+		}
+		if directFound {
+			continue
+		}
+		for _, cmd := range cmds {
+			if !isModuleProbe(cmd) {
+				continue
+			}
+			key := probeKey(cmd)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			a.tools[key] = a.probeModule(cmd)
+			if a.tools[key].Available {
+				break
 			}
 		}
 	}
@@ -139,6 +168,48 @@ func (a *Availability) probeOne(tool string) ToolStatus {
 	return ToolStatus{Name: tool, Available: true, Path: path}
 }
 
+const moduleProbeTimeout = 3 * time.Second
+
+// probeModule 验证 `python -m <module>` 对应的模块是否真实可运行，而不只检查解释器是否在 PATH 上
+func (a *Availability) probeModule(cmd []string) ToolStatus {
+	key := probeKey(cmd)
+	path, err := a.runner.LookPath(cmd[0])
+	if err != nil {
+		return ToolStatus{Name: key, Available: false, Error: err.Error()}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), moduleProbeTimeout)
+	defer cancel()
+	args := append(slices.Clone(cmd[1:]), "--version")
+	if _, err := a.runner.Run(ctx, "", path, args...); err != nil {
+		return ToolStatus{Name: key, Available: false, Error: err.Error()}
+	}
+	return ToolStatus{Name: key, Available: true, Path: path}
+}
+
+// probeKey 返回探测命令在 Availability.tools 中的缓存键
+//
+// 单参数命令与 npx 代理保持可执行文件名作键以兼容现有快照；
+// 模块调用带完整命令作键，避免把解释器本身的存在等同于目标模块已安装
+func probeKey(cmd []string) string {
+	if len(cmd) == 0 {
+		return ""
+	}
+	if isModuleProbe(cmd) {
+		return strings.Join(cmd, " ")
+	}
+	return cmd[0]
+}
+
+// isModuleProbe 报告命令是否为语言解释器模块调用（如 python -m ruff）
+func isModuleProbe(cmd []string) bool {
+	return len(cmd) >= 3 && cmd[1] == "-m"
+}
+
+// isNpxProxyProbe 报告命令是否通过 npx 转发到被扫描项目的 node_modules/.bin
+func isNpxProxyProbe(cmd []string) bool {
+	return len(cmd) > 0 && cmd[0] == "npx"
+}
+
 // Snapshot 返回缓存的探测结果
 func (a *Availability) Snapshot() map[string]ToolStatus {
 	a.mu.RLock()
@@ -181,26 +252,46 @@ func (r *Registry) byName(name string) Analyzer {
 	return factory()
 }
 
-// anyProbeAvailable 报告是否至少有一个备选能解析
-func anyProbeAvailable(alternatives [][]string, statuses map[string]ToolStatus) bool {
+type probeOutcome int
+
+const (
+	probeUnavailable  probeOutcome = iota
+	probeGlobalReady               // 独立二进制或已验证的语言模块可用
+	probeProjectLocal              // 仅 npx 可用，实际运行依赖被扫描项目内的 node_modules
+)
+
+// evaluateProbes 区分全局真实可用、仅按项目可用与不可用三种探测结论
+func evaluateProbes(alternatives [][]string, statuses map[string]ToolStatus) probeOutcome {
+	hasNpxProxy := false
 	for _, cmd := range alternatives {
-		if len(cmd) == 0 {
+		key := probeKey(cmd)
+		if key == "" {
 			continue
 		}
-		if st, ok := statuses[cmd[0]]; ok && st.Available {
-			return true
+		st, ok := statuses[key]
+		if !ok || !st.Available {
+			continue
 		}
+		if isNpxProxyProbe(cmd) {
+			hasNpxProxy = true
+			continue
+		}
+		return probeGlobalReady
 	}
-	return false
+	if hasNpxProxy {
+		return probeProjectLocal
+	}
+	return probeUnavailable
 }
 
 // allUnprobed 报告是否每个备选都从未被探测过，那是接线错误而不是工具缺失
 func allUnprobed(alternatives [][]string, statuses map[string]ToolStatus) bool {
 	for _, cmd := range alternatives {
-		if len(cmd) == 0 {
+		key := probeKey(cmd)
+		if key == "" {
 			continue
 		}
-		if _, ok := statuses[cmd[0]]; ok {
+		if _, ok := statuses[key]; ok {
 			return false
 		}
 	}
@@ -226,6 +317,8 @@ type AnalyzerReadiness struct {
 	Descriptor
 	// 所需工具缺失时 Ready 为 false
 	Ready bool `json:"ready"`
+	// ProjectLocal 表示全局未安装该工具，但可通过 npx 在目标项目的 node_modules 中按项目运行
+	ProjectLocal bool `json:"projectLocal,omitempty"`
 	// MissingTools 列出不可用的依赖项
 	MissingTools []string `json:"missingTools"`
 	// ProbeMissing 记录可用性从未被检查过
@@ -264,7 +357,12 @@ func Readiness(registry *Registry, avail *Availability) []AnalyzerReadiness {
 		hint := analyzerInstallHint(registry.byName(desc.Name))
 
 		if alternatives := registry.probeAlternatives(desc.Name); len(alternatives) > 0 {
-			if !anyProbeAvailable(alternatives, statuses) {
+			switch evaluateProbes(alternatives, statuses) {
+			case probeGlobalReady:
+				// 保持 Ready=true, ProjectLocal=false
+			case probeProjectLocal:
+				item.ProjectLocal = true
+			default:
 				item.Ready = false
 				item.MissingTools = append(item.MissingTools, missingLabel(desc, alternatives))
 				item.ProbeMissing = allUnprobed(alternatives, statuses)
@@ -293,18 +391,24 @@ func Readiness(registry *Registry, avail *Availability) []AnalyzerReadiness {
 		out = append(out, item)
 	}
 
-	// 不需要任何外部依赖的分析器把它们排在前面
+	// 全局就绪在前，按项目可用其次，缺失在后；同组按名字排序
 	slices.SortStableFunc(out, func(a, b AnalyzerReadiness) int {
-		// 先按是否就绪，再按名字
-		if a.Ready != b.Ready {
-			if a.Ready {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a.Name, b.Name)
+		return cmp.Or(
+			cmp.Compare(readinessSortRank(a), readinessSortRank(b)),
+			cmp.Compare(a.Name, b.Name),
+		)
 	})
 	return out
+}
+
+func readinessSortRank(a AnalyzerReadiness) int {
+	if !a.Ready {
+		return 2
+	}
+	if a.ProjectLocal {
+		return 1
+	}
+	return 0
 }
 
 // ReadinessForLanguage 只返回对该语言有效的分析器的就绪情况
@@ -369,6 +473,7 @@ func ReadinessInProject(registry *Registry, avail *Availability, lang, kind, pro
 			// 项目里有它能用的东西，就覆盖全局探测的否定结论。
 			// 例如 PHPStan 就需要这一条探测
 			out[i].Ready = true
+			out[i].ProjectLocal = false
 			out[i].MissingTools = []string{}
 			out[i].ProbeMissing = false
 			out[i].InstallHint = ""
@@ -376,6 +481,7 @@ func ReadinessInProject(registry *Registry, avail *Availability, lang, kind, pro
 		}
 		// 项目的判断更具体，工具没装就不可用，不管 PATH 上有什么
 		out[i].Ready = false
+		out[i].ProjectLocal = false
 		out[i].ProbeMissing = false
 		if len(out[i].MissingTools) == 0 {
 			out[i].MissingTools = out[i].Requires

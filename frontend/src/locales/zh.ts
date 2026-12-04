@@ -1025,7 +1025,11 @@ const zh: Catalogue<typeof en> = {
     optionsFootnote: '修改在下次扫描时生效。',
     builtinDefaults: '内置默认值',
     readyOf: '{total} 个中 {ready} 个就绪',
+    readyOfWithProjectLocal: '{total} 个中 {ready} 个全局就绪 · {projectLocal} 个按项目',
     ready: '就绪',
+    projectLocal: '按项目',
+    projectLocalHint:
+      '本机未全局安装该工具，扫描时将通过 npx 调用目标项目 node_modules 中的本地版本；也可全局安装以供所有项目直接使用。',
     unavailable: '不可用',
     needs: '需要 {tools}',
     notProbed: '（未探测）',

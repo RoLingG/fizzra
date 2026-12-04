@@ -274,6 +274,8 @@ export interface AnalyzerReadiness {
   category: string
   requires: string[] | null
   ready: boolean
+  /** 全局未安装该工具，但可通过 npx 在目标项目的 node_modules 中按项目运行 */
+  projectLocal?: boolean
   missingTools: string[] | null
   /** 适用的语言，空表示与语言无关 */
   languages: string[]

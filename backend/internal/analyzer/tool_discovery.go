@@ -246,7 +246,7 @@ func projectProvidesAnalyzer(an Analyzer, requires []string, projectPath string)
 
 	if p, ok := an.(Probeable); ok {
 		for _, cmd := range p.ProbeCommands() {
-			if len(cmd) == 0 {
+			if len(cmd) == 0 || isModuleProbe(cmd) || isNpxProxyProbe(cmd) {
 				continue
 			}
 			if findProjectTool(projectPath, cmd[0]) != "" {

@@ -296,18 +296,19 @@ func bootstrap(cfg *config.Config, log *slog.Logger) (*App, error) {
 	// 启动时探测一次，就绪报告才反映真实情况。不探测的话缓存一直为空，
 	// analyzer.Readiness 会把缺项当成可用，界面和 `fizzra analyzers` 声称全部就绪，
 	// 实际扫描却跳过了其中几个
-	if statuses := availability.Probe(registry); len(statuses) > 0 {
-		var missing []string
-		for name, st := range statuses {
-			if !st.Available {
-				missing = append(missing, name)
-			}
+	availability.Probe(registry)
+	// 按 Readiness 统计真实不可用的分析器，与 `fizzra analyzers` 和面板保持同一口径
+	// 备选命令已命中时不再因裸命令名缺失而误报
+	var missing []string
+	for _, r := range analyzer.Readiness(registry, availability) {
+		if !r.Ready {
+			missing = append(missing, r.Name)
 		}
+	}
+	if len(missing) > 0 {
 		slices.Sort(missing)
-		if len(missing) > 0 {
-			log.Info("some analyzer tools are unavailable; their analyzers will be skipped",
-				"missing", strings.Join(missing, ", "))
-		}
+		log.Info("some analyzer tools are unavailable; their analyzers will be skipped",
+			"missing", strings.Join(missing, ", "))
 	}
 
 	eng := engine.New(data, cfg, log, registry)

@@ -386,6 +386,9 @@ async function save() {
                   <span v-if="!analyzer.ready" class="muted option-note">
                     {{ t('projectsView.needsTools', { tools: (analyzer.missingTools ?? []).join(', ') }) }}
                   </span>
+                  <span v-else-if="analyzer.projectLocal" class="muted option-note">
+                    {{ analyzer.category }} · {{ t('system.projectLocal') }}
+                  </span>
                   <span v-else class="muted option-note">{{ analyzer.category }}</span>
                 </span>
               </el-option>

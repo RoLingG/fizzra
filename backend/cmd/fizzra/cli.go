@@ -1285,18 +1285,52 @@ Shows every registered analyzer and whether its external tools are installed.`)
 	ctx := context.Background()
 	info := app.Svc.Info(ctx)
 
-	fmt.Printf("\n  %-14s %-10s %-8s %s\n", "ANALYZER", "CATEGORY", "STATUS", "REQUIRES")
-	fmt.Printf("  %s\n", strings.Repeat("─", 72))
+	type analyzerRow struct {
+		name     string
+		category string
+		status   string
+		requires string
+	}
+
+	nameW := len("ANALYZER")
+	catW := len("CATEGORY")
+	statusW := len("STATUS")
+	reqW := len("REQUIRES")
+	rows := make([]analyzerRow, 0, len(info.Analyzers))
 	for _, a := range info.Analyzers {
 		status := "ready"
 		requires := "—"
 		if !a.Ready {
 			status = "missing"
 			requires = strings.Join(a.MissingTools, ", ")
+		} else if a.ProjectLocal {
+			status = "project"
+			if len(a.Requires) == 0 || (len(a.Requires) == 1 && a.Requires[0] == "npx") {
+				requires = "npx (project)"
+			} else {
+				requires = strings.Join(a.Requires, ", ") + " (via npx)"
+			}
 		} else if len(a.Requires) > 0 {
 			requires = strings.Join(a.Requires, ", ")
 		}
-		fmt.Printf("  %-14s %-10s %-8s %s\n", a.Name, a.Category, status, requires)
+		rows = append(rows, analyzerRow{
+			name:     a.Name,
+			category: a.Category,
+			status:   status,
+			requires: requires,
+		})
+		nameW = max(nameW, utf8.RuneCountInString(a.Name))
+		catW = max(catW, utf8.RuneCountInString(a.Category))
+		statusW = max(statusW, utf8.RuneCountInString(status))
+		reqW = max(reqW, utf8.RuneCountInString(requires))
+	}
+
+	const colGap = 4
+	dividerW := min(max(nameW+catW+statusW+reqW+colGap*3, 56), 100)
+	fmt.Printf("\n  %-*s%-*s%-*s%s\n", nameW+colGap, "ANALYZER", catW+colGap, "CATEGORY", statusW+colGap, "STATUS", "REQUIRES")
+	fmt.Printf("  %s\n", strings.Repeat("─", dividerW))
+	for _, r := range rows {
+		fmt.Printf("  %-*s%-*s%-*s%s\n", nameW+colGap, r.name, catW+colGap, r.category, statusW+colGap, r.status, r.requires)
 	}
 
 	fmt.Println()

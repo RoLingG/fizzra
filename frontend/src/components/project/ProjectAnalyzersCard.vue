@@ -246,12 +246,16 @@ onMounted(() => {
             :key="item.name"
             class="chip"
             :class="{ unavailable: !item.ready }"
+            :title="item.ready && item.projectLocal ? t('system.projectLocalHint') : undefined"
           >
             <span class="mono chip-name">{{ item.name }}</span>
             <span v-if="item.kinds?.length" class="chip-kind">
               {{ t('project.analyzersFrameworkBadge') }}
             </span>
-            <span class="chip-dot" :class="item.ready ? 'ready' : 'missing'" />
+            <span
+              class="chip-dot"
+              :class="item.ready ? (item.projectLocal ? 'project-local' : 'ready') : 'missing'"
+            />
           </span>
         </div>
       </div>
@@ -288,7 +292,17 @@ onMounted(() => {
                   >
                     {{ t('project.analyzersFrameworkBadge') }}
                   </el-tag>
+                  <el-tooltip
+                    v-if="item.ready && item.projectLocal"
+                    placement="top"
+                    :content="t('system.projectLocalHint')"
+                  >
+                    <el-tag type="info" size="small" effect="plain" class="item-tag">
+                      {{ t('system.projectLocal') }}
+                    </el-tag>
+                  </el-tooltip>
                   <el-tag
+                    v-else
                     :type="item.ready ? 'success' : 'warning'"
                     size="small"
                     effect="plain"
@@ -441,6 +455,10 @@ onMounted(() => {
 
 .chip-dot.ready {
   background: var(--ok);
+}
+
+.chip-dot.project-local {
+  background: var(--info);
 }
 
 .chip-dot.missing {

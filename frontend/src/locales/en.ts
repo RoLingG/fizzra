@@ -1037,7 +1037,11 @@ const en = {
       'Changes apply to the next scan.',
     builtinDefaults: 'built-in defaults',
     readyOf: '{ready} of {total} ready',
+    readyOfWithProjectLocal: '{ready} of {total} ready globally · {projectLocal} project-local',
     ready: 'ready',
+    projectLocal: 'project-local',
+    projectLocalHint:
+      'Not installed globally; runs from the target project’s node_modules via npx during scans, or install globally for all projects.',
     unavailable: 'unavailable',
     needs: 'needs {tools}',
     notProbed: '(not probed)',
