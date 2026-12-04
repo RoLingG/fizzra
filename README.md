@@ -2,17 +2,18 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.27.3-00ADD8.svg)](https://go.dev) [![License](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE) ![Release](https://img.shields.io/github/v/release/RoLingG/fizzra?style=flat&color=orange)
 
-面向多语言项目的轻量级代码质量审查工具。调用各语言已有的 linter，解析输出，汇总成一个可据以行动的分数，通过 Web 看板、命令行和 CI 三种方式呈现。覆盖 Go / Wails、Python、JavaScript / TypeScript、Rust、Java、C#、C / C++、PHP 八种生态。给个人和小团队用，**没有集群、没有多租户、没有权限系统——一个二进制、一个 SQLite 文件、不需要任何外部服务**。
+面向多语言项目的轻量级代码质量审查工具。编排各语言成熟的 linter 与安全扫描器，统一解析结果并汇总成可解释的质量分，通过 Web 看板、命令行和 CI 三种方式呈现。内置 **34 个分析器**，覆盖 Go / Wails、Python、JavaScript / TypeScript、Rust、Java、C#、C / C++、PHP 八种生态，外加跨语言的密钥检测、Shell / Dockerfile / GitHub Actions 与离线 IaC 配置审计。面向个人与小团队，**没有集群、没有多租户、没有权限系统——一个二进制、一个 SQLite 文件、不需要任何外部服务**。
 
 ## 特性
 
-- **多语言** —— 八种生态共用一套评分与报告，按项目语言自动选择分析器
-- **统一评分** —— 安全、缺陷风险、可维护性、复杂度、覆盖率五个维度加权成扫描分数
-- **质量门禁** —— 分数、严重度计数、复杂度任一不达标即失败，CI 里直接阻断合并
-- **三种出口** —— 看板、CLI、SARIF（GitHub / GitLab 代码扫描内联标注）
-- **本地优先** —— 数据全在本地 SQLite，除漏洞库查询外不联网
-- **不假通过** —— 什么都没检查的扫描会明确报不完整并让门禁失败，而不是给个高分
-- **Wails 专项** —— 生命周期钩子滥用、事件风暴、绑定面设计，通用 linter 查不到的部分
+- **多语言与全栈安全** —— 34 个内置分析器覆盖 8 种编程语言生态与跨语言安全 / 基础设施检查，按项目语言与框架自动选择
+- **免 PATH 工具发现** —— 支持 `PATH`、`FIZZRA_TOOLS_DIR`、`fizzra` 同级 `tools/`、系统页自定义目录与项目本地目录多渠道自动发现，放好二进制点「重新探测」即时生效
+- **项目级扫描治理** —— 在项目详情「设置」页一站式切换框架、按分类自选分析器、忽略测试文件、按条目管理自定义忽略路径（带服务端目录浏览器）与配置质量门禁；同时统一尊重 `.gitignore`
+- **统一评分与质量门禁** —— 安全、缺陷风险、可维护性、复杂度、覆盖率五维加权；分数、严重度计数、复杂度任一不达标即失败，CI 里直接阻断合并
+- **三种出口** —— 看板（含实时 SSE 进度与中途取消）、CLI、SARIF 2.1.0（GitHub / GitLab 代码扫描内联标注）
+- **本地优先** —— 项目、扫描记录、问题、规则与运行设置全存本地 SQLite，除依赖漏洞库查询外不联网，并支持一键离线模式
+- **不假通过** —— 分析器异常或什么都没检查到的扫描会明确标为不完整并让门禁失败，而不是给个高分
+- **Wails 专项** —— 基于 Go AST 检查生命周期钩子滥用、事件风暴与绑定面设计，且对纯 Go 项目严格隔离零误报
 
 ## 快速开始
 
@@ -27,39 +28,38 @@ go build -o fizzra.exe ./backend/cmd/fizzra         # 2. 编译，前端产物�
 
 顺序不能反，`go:embed` 在编译时快照文件。跳过第一步直接编译，得到的是没有 Web UI 的纯命令行二进制。
 
-编译后纯命令行的二进制文件也可以直接扫描任意支持语言的项目：
+编译后的纯命令行二进制也可以直接扫描任意支持语言的项目：
 
 ```bash
 ./fizzra.exe scan /path/to/your/project             # 打印分数与问题摘要
-./fizzra.exe analyzers                              # 查看哪些检查工具已就绪
+./fizzra.exe analyzers                              # 查看 34 个分析器的就绪状态与缺失安装提示
 ```
 
 ---
 
 ## 安全须知
 
-Fizzra 调用各语言已有的 linter，而**部分 linter 会构建、甚至执行被扫描项目的代码**。对来源不可信的代码库，这一点必须先想清楚。
+Fizzra 调用各语言已有的 linter，而**部分分析器在类型检查或调用图分析阶段会构建、甚至执行被扫描项目的代码**。对来源不可信的代码库，这一点必须先想清楚。
 
 | 分析器 | 是否执行项目代码 |
 |---|---|
 | `clippy` | **会**。`cargo clippy` 完整构建 crate，`build.rs` 与 proc-macro 在此阶段运行 |
-| `golangci-lint` | **可能**。部分 linter 会类型检查并编译包 |
-| `go-vet` | **可能**。分析依赖时可能触发构建 |
-| `cargo-audit` | 不会，只读 `Cargo.lock` |
-| `rustfmt` | 不会，只读源码 |
-| `ruff`、`oxlint`、`biome` | 不会，原生二进制只读文件 |
-| `tsc`、`vue-tsc` | 不会，只做类型分析 |
-| `pmd` | 不会，读源码 |
-| `spotbugs` | 不会，读已编译的 class |
-| `phpstan` | 不会，静态分析 |
+| `golangci`、`go-vet`、`deadcode` | **可能**。类型检查与全程序可达性分析会加载并可能编译依赖包 |
+| `roslynator` | **可能**。基于 MSBuild 加载工程文件时可能执行自定义构建目标 |
+| `cargo-audit`、`osv-scanner` | 不会，只读锁文件与依赖清单 |
+| `rustfmt`、`gofmt`、`staticcheck`、`gosec`、`govulncheck` | 不会，只读源码或编译缓存 |
+| `ruff`、`ty`、`bandit` | 不会，只读 Python 源码 |
+| `oxlint`、`biome`、`tsc`、`knip`、`depcruise`、`jscpd` | 不会，只做静态解析、类型或依赖图分析 |
+| `pmd`、`spotbugs`、`phpstan`、`cppcheck`、`clang-tidy` | 不会，只读源码或已编译的字节码 |
+| `gitleaks`、`shellcheck`、`hadolint`、`actionlint`、`trivy` | 不会，只读源码与配置文件 |
 
-**扫描你信任的代码没有问题**，这些工具本来就是给开发者日常使用的。需要留意的是**扫描陌生来源的仓库**时：
+**扫描你信任的代码没有问题**，这些工具本来就是给开发者日常使用的。扫描**陌生来源的仓库**时请留意：
 
-- 在容器或隔离环境里跑，不要在有凭据的机器上直接扫
+- 在容器或隔离环境里跑，不要在存有凭据的宿主机上直接扫
 - 先用 `--analyzers` 只启用不执行代码的分析器：
 
 ```bash
-fizzra scan ./untrusted --analyzers custom,metrics,ruff,oxlint
+fizzra scan ./untrusted --analyzers custom,metrics,ruff,oxlint,gitleaks
 ```
 
 `--offline` 只禁止联网，**不阻止代码执行**，两者不能互相替代。
@@ -82,7 +82,7 @@ fizzra scan ./untrusted --analyzers custom,metrics,ruff,oxlint
 | 完整版 | 带 Web UI 的单一二进制 | `go generate` 后 `go build` |
 | 仅 CLI | 无看板，扫描与门禁照常 | 直接 `go build` |
 
-因为 `go:embed` 快照的需求，`go generate` 必须优先执行，生成前端产物以满足后端编译要求。指令相关代码写在 [`backend/internal/web/embed.go`](backend/internal/web/embed.go) 里，也可以手动分步执行：
+因为 `go:embed` 快照的需求，`go generate` 必须优先执行，生成前端产物以满足后端编译要求。指令写在 [`backend/internal/web/embed.go`](backend/internal/web/embed.go) 里，也可以手动分步执行：
 
 ```bash
 cd frontend && npm install && npm run build   # 产物输出到 backend/internal/web/dist/
@@ -95,7 +95,7 @@ cd .. && go build -o fizzra.exe ./backend/cmd/fizzra
 go install github.com/RoLingG/fizzra/backend/cmd/fizzra@latest
 ```
 
-**这样装出来的是无看板的 CLI-only 版本。** `go install` 在模块缓存里编译，没有 `dist` 目录，`go:embed` 因此嵌不进去。没有 Node 的环境也能装、也能在 CI 里跑门禁。需要完整项目 Web UI 看板时请用发布产物，或按上面的方式本地构建。
+**这样装出来的是无看板的 CLI-only 版本。** `go install` 在模块缓存里编译，没有 `dist` 目录，`go:embed` 因此嵌不进去。没有 Node 的环境也能装、也能在 CI 里跑门禁。需要完整 Web UI 看板时请用发布产物，或按上面的方式本地构建。
 
 ### 启动服务
 
@@ -111,7 +111,7 @@ fizzra --config my.yaml serve   # 指定配置文件
 
 ```
 ~/.fizzra/
-├── fizzra.db        # SQLite：项目、分析记录、问题、规则
+├── fizzra.db        # SQLite：项目、分析记录、问题、规则、质量门禁、运行配置
 └── workspace/       # 通过仓库地址注册的项目，克隆到这里
 ```
 
@@ -127,10 +127,9 @@ fizzra --config my.yaml serve   # 指定配置文件
 
 ---
 
-
 ## 四种使用方式
 
-### 1. Web UI看板（主要方式）
+### 1. Web UI 看板（主要方式）
 
 ```bash
 fizzra serve
@@ -139,12 +138,12 @@ fizzra serve
 | 页面 | 内容 |
 |---|---|
 | **Dashboard** | 总评分、问题分布、安全风险、覆盖率、评分趋势 |
-| **Projects** | 项目列表，注册/编辑/删除，手动触发扫描 |
-| **Project Detail** | 问题（筛选/排序/分页）、概览、度量、历史记录、设置（质量门禁） |
-| **Rules** | 全部规则，可开关、改等级、写自定义规则 |
-| **System** | 分析器可用性、缺失工具的安装命令、CI 配置示例 |
+| **Projects** | 项目列表，注册 / 编辑 / 批量删除，触发与取消扫描，实时 SSE 进度 |
+| **Project Detail** | 五个标签页：问题（筛选 / 排序 / 分页 / 浮层详情抽屉）、概览、度量、历史记录、**设置**（扫描范围：忽略测试文件 / 框架切换 / 条目化自定义忽略路径与目录浏览；质量门禁；按分类自选分析器与实时就绪态） |
+| **Rules** | 全部规则，可开关、改等级、编写与校验自定义规则 |
+| **System** | 34 个分析器就绪态与选项抽屉、多渠道免 PATH 发现说明、可视化自定义工具目录与热重探、离线模式、CI 配置模板（运行期改动均持久化到 SQLite） |
 
-点击任意问题行打开详情抽屉，可以看到**修复建议的 before/after 代码对比**。修复示例只在工具自身提供机器可读的替换文本时才有（目前是 ruff 和 clippy）。
+点击任意问题行打开视口浮层详情抽屉，可以查看问题源码片段、依赖链来源（直接 / 传递依赖）与**修复建议的 before/after 代码对比**（当底层工具提供机器可读替换文本时，目前为 `ruff` 与 `clippy`，以及所有内置自定义规则）。
 
 ### 2. 命令行扫描
 
@@ -157,7 +156,7 @@ fizzra scan ./app --analyzers custom,metrics,wails   # 只跑指定分析器
 
 示例输出（以某个真实项目为例，数字随项目而异）：
 
-```bash
+```text
   example-project
   ────────────
 
@@ -172,9 +171,9 @@ fizzra scan ./app --analyzers custom,metrics,wails   # 只跑指定分析器
   Note           skipped analyzers (tool not installed): gosec, govulncheck, staticcheck
 ```
 
-注意 `--config` / 配置查找：Fizzra 按 `--config` → `./fizzra.yaml` → `~/.fizzra/config.yaml` 的顺序查找，其中 `./` 指**当前终端所在工作目录**。所以在子目录里运行会静默退回内置默认值——内置默认值不含你在 `fizzra.yaml` 里写的项目专属豁免，分数和门禁结果都会不同。想复现仓库自己的基线，就在仓库根目录运行。
+注意 `--config` / 配置查找：Fizzra 按 `--config` → `./fizzra.yaml` → `~/.fizzra/config.yaml` 的顺序查找，其中 `./` 指**当前终端所在工作目录**。所以在子目录里运行会静默退回内置默认值——内置默认值不含你在 `fizzra.yaml` 里写的项目专属豁免，分数和门禁结果都会不同。想复现仓库自己的基线，请在仓库根目录运行。
 
-**扫描一个目录时会自动将其注册成测试项目**，重复扫描同一路径会复用记录。
+**扫描一个本地目录时会自动将其注册成项目**，重复扫描同一路径会复用记录（同时自动同步项目里保存的忽略测试文件与自定义忽略路径设置）。
 
 ### 3. CI 门禁
 
@@ -205,7 +204,7 @@ fizzra report --project my-app --format sarif --output fizzra.sarif
 fizzra help
 ```
 
-```
+```text
 serve                 启动 Web 看板和 API
 scan [路径|项目]       扫描并打印摘要
 ci [路径|项目]         扫描，门禁失败时返回非 0
@@ -216,50 +215,64 @@ analyzers             分析器可用性
 version               版本
 ```
 
-通用参数：`--project` `--format` `--output` `--analyzers` `--min-score` `--fail-on` `--timeout` `--offline` `--quiet`
+通用参数：`--project` `--format` `--output` `--analyzers` `--min-score` `--fail-on` `--timeout` `--offline` `--quiet` `--lang`
 
-每个参数的作用、适用命令和组合示例见 **[guide/cli.md](guide/cli.md)**。
+每个参数的作用、适用命令、环境变量与组合示例见 **[guide/cli.md](guide/cli.md)**。
 
 ---
 
-## 支持的语言
+## 支持的语言与分析器（共 34 个）
 
-Fizzra 是**编排器**：它不自己实现静态分析，而是调用各语言已有的成熟工具、解析其 JSON 输出、汇总成统一评分。
+Fizzra 是**编排器**：除 `custom`、`metrics`、`wails` 三个内置分析器外，其余 31 个分析器调用各生态成熟工具、解析其结构化输出并汇总成统一评分。
 
-| 语言 | 工具 | 说明 |
+| 生态 / 领域 | 分析器 | 说明 |
 |---|---|---|
-| **Go / Wails** | golangci-lint、staticcheck、go vet、gofmt、gosec、govulncheck，外加 24 条内置规则 | 完整支持，含 Wails 专项检查 |
-| **Python** | **ruff**（开启 `--select ALL`，含 bandit 安全规则） | 一个工具覆盖 flake8、isort、pylint 子集、复杂度与安全 |
-| **JavaScript / TypeScript** | **oxlint**、**tsc**、**biome** | oxlint 覆盖常规 lint（含 31 条 Vue 规则）；tsc 补上类型错误；biome 补上 oxlint 漏掉的正确性规则，并兼查 CSS |
-| **Rust** | **clippy**、**rustfmt**、**cargo-audit** | clippy 与 rustfmt 随官方工具链，cargo-audit 查依赖漏洞 |
-| **Java** | **PMD**、**SpotBugs** | PMD 覆盖面广（含 CWE 标注），SpotBugs 分析字节码查数据流缺陷 |
-| **C#** | **Roslynator** | 编译器诊断、.NET 内置分析器与代码质量规则，不改动工程文件 |
-| **C / C++** | **cppcheck**、**clang-tidy** | cppcheck 无需构建，clang-tidy 补上命令注入等安全规则 |
-| **PHP** | **PHPStan** | 未定义方法与属性、传参类型不符、不可达分支 |
+| **通用内置** | `custom`、`metrics` | 24 条内置 + 自定义正则规则（自动跳过注释与字符串）、代码规模 / 复杂度 / 重复度 / 覆盖率 |
+| **跨语言安全与基础设施** | `gitleaks`、`shellcheck`、`hadolint`、`actionlint`、`trivy` | 硬编码密钥检测（尊重 `.gitignore` 与项目忽略路径）、Shell 脚本、Dockerfile、GitHub Actions、离线 IaC 配置审计（Compose / K8s / Terraform 等） |
+| **Go / Wails** | `golangci`、`staticcheck`、`go-vet`、`gofmt`、`gosec`、`govulncheck`、`deadcode`、`wails` | 完整工具链 + 全程序不可达函数检测 + Wails 专项检查（纯 Go 项目自动隔离 `wails`） |
+| **Python** | `ruff`、`ty`、`bandit`、`osv-scanner` | ruff 覆盖综合 lint 与安全；ty 提供高速静态类型检查；bandit 补齐 CWE 专项 SAST（已与 ruff 去重）；osv-scanner 扫描锁文件 CVE |
+| **JavaScript / TypeScript** | `oxlint`、`tsc`、`biome`、`knip`、`depcruise`、`jscpd`、`osv-scanner` | oxlint（含 Vue 与可选插件）+ tsc/vue-tsc + biome（兼查 CSS）+ knip（死文件/僵尸依赖）+ depcruise（循环依赖）+ jscpd（词法级克隆）+ osv-scanner |
+| **Rust** | `clippy`、`rustfmt`、`cargo-audit` | clippy 与 rustfmt 随官方工具链，cargo-audit 查 `Cargo.lock` 漏洞（含直接/传递依赖链） |
+| **Java** | `pmd`、`spotbugs`、`osv-scanner` | PMD 静态审查（含 CWE）+ SpotBugs 字节码数据流缺陷 + Maven/Gradle 锁文件漏洞 |
+| **C#** | `roslynator`、`osv-scanner` | 编译器诊断、.NET 内置分析器、代码质量规则 + NuGet 锁文件漏洞 |
+| **C / C++** | `cppcheck`、`clang-tidy` | cppcheck 无需构建，clang-tidy 补上命令注入、内存与 CERT C 规则 |
+| **PHP** | `phpstan`、`osv-scanner` | 静态类型与不可达分支检查 + Composer 锁文件漏洞 |
 
-**按项目选择语言**：新建/编辑项目时选择语言，决定运行哪些分析器。也可以由 CLI 按清单文件自动识别（`go.mod` / `Cargo.toml` / `pyproject.toml` / `package.json`）。
+**按项目选择语言与框架**：新建项目或随时在项目详情「设置」页切换语言框架（如纯 Go ↔ Go + Wails）。CLI 扫描本地目录时也会按清单文件自动识别语言与框架（支持 `go.mod`、`wails.json`、`Cargo.toml`、`pyproject.toml`、`package.json`、`pom.xml`、`*.csproj`、`CMakeLists.txt`、`composer.json` 等）。
 
-支持 **Tauri 布局**（`Cargo.toml` 在 `src-tauri/`）—— 自动检测会向下查一层，cargo 也在正确的目录里执行。
+支持 **Tauri 布局**（`Cargo.toml` 在 `src-tauri/`）——自动检测会向下查一层，cargo 也在正确的目录里执行。
 
-> **语言不支持时不会假通过。** 如果某语言还没有分析器，或所需工具没装，扫描会明确报告 **INCOMPLETE** 并让门禁失败。
+> **语言不支持或工具全缺失时不会假通过。** 如果一次扫描没有任何分析器真正检查过代码，扫描会明确报告 **INCOMPLETE** 并让门禁失败。
 
 ---
 
-## 安装外部检查工具
+## 安装与免 PATH 发现外部工具
 
-Fizzra 编排各语言已有的 linter，工具装在 PATH 上即可被发现。缺失的工具会被跳过而不是报错，装上它们能显著提升检测能力。
+缺失的工具会被**跳过**而不是报错；装好之后能显著扩大检测面。你可以随时运行：
 
 ```bash
-fizzra analyzers        # 查看哪些工具已就绪、哪些缺失
+fizzra analyzers        # 查看 34 个分析器的就绪状态与单行安装提示
 ```
 
-各语言对应的工具、安装命令、检查项开关与检查边界，见 **[guide/analyzers.md](guide/analyzers.md)**。
+Fizzra 内置**统一多渠道免 PATH 工具发现**，不改系统环境变量也能直接识别工具。把单文件二进制（如 `gitleaks.exe`、`osv-scanner`、`phpstan.phar`）或解压后的发行包目录（如 `pmd-bin-*`、`spotbugs-*`）放到以下任一位置即可：
+
+1. 系统 `PATH`
+2. 自定义工具目录：在 **System 页面 → 自定义工具目录**（带可视化目录浏览器）或 `fizzra.yaml` 的 `scan.toolDirs` 中添加，目录内最多向下查 3 层子目录
+3. 环境变量 `FIZZRA_TOOLS_DIR`（支持用系统路径分隔符写多个目录）
+4. `fizzra` 可执行文件同级或启动目录的 `tools/`、`_tools/`、`.tools/`、`bin/`
+5. 单工具环境变量 `FIZZRA_<TOOL>_HOME`（如 `FIZZRA_PMD_HOME`、`FIZZRA_SPOTBUGS_HOME`、`FIZZRA_PHPSTAN_HOME`、`FIZZRA_OSV_SCANNER_HOME`）
+6. 常见包管理器用户 bin 目录自动回退（`GOBIN`、`GOPATH/bin`、`~/go/bin`、`~/.cargo/bin`、`~/.dotnet/tools`、`%APPDATA%\npm`、Python `Scripts`、`~/.local/bin`）
+7. 项目本地目录（`<project>/tools/`、`_tools/`、`bin/`、`node_modules/.bin/`）
+
+放好工具后**无需重启 Fizzra**，在 Web 看板 **System 页面**点「重新探测」即可立即刷新全部工具状态。
+
+各语言工具安装命令、检查项开关、离线行为与检查边界，详见 **[guide/analyzers.md](guide/analyzers.md)**。
 
 ---
 
 ## 测试
 
-`go test ./backend/...` 跑后端测试，`-race` 用于竞态检测。完整的验收流程、自扫描验证与「假通过」回归检查见 **[guide/development.md](guide/development.md)**。
+`go test -race ./backend/...` 跑后端全量竞态测试，前端可在 `frontend/` 下运行 `npm run verify`。完整的验收流程、自扫描验证与「假通过」回归检查见 **[guide/development.md](guide/development.md)**。
 
 ---
 
@@ -267,7 +280,7 @@ fizzra analyzers        # 查看哪些工具已就绪、哪些缺失
 
 Fizzra 会按顺序查找：`./fizzra.yaml` → `~/.fizzra/config.yaml`。
 
-完整带注释的示例见 [`configs/fizzra.example.yaml`](configs/fizzra.example.yaml)。仓库根目录的 `fizzra.yaml` 是本地配置，不入库。
+完整带注释的示例见 [`configs/fizzra.example.yaml`](configs/fizzra.example.yaml)。仓库根目录的 `fizzra.yaml` 是本地配置，不入库。在 Web **System 页面**修改的离线开关、自定义工具目录与分析器选项会自动持久化到 SQLite，重启后保留。
 
 ```yaml
 server:
@@ -283,12 +296,17 @@ scan:
   timeout: 10m        # 单次分析总预算
   perToolTimeout: 3m  # 单个外部工具的预算
   offline: false      # true = 禁止分析器联网，见 guide/analyzers.md
-  # 单个分析器的设置，可选
+  # 额外的本地工具目录（支持 ~ 与最多 3 层解压子目录）
+  # toolDirs:
+  #   - ~/fizzra-tools
+  # 单个分析器的设置，可选（全部合法键见 configs/fizzra.example.yaml）
   # analyzerOptions:
   #   cargo-audit:
   #     offline: "true"
+  #   osv-scanner:
+  #     offline: "true"
   #   ruff:
-  #     style: "true"        # 可选项见 guide/analyzers.md#分析器检查项开关
+  #     style: "true"
   #     docstrings: "true"
 
 quality:
@@ -299,7 +317,9 @@ quality:
   minCoverage: 0      # 0 = 关闭覆盖度检查
 ```
 
-环境变量可覆盖：`FIZZRA_HOST` `FIZZRA_PORT` `FIZZRA_MODE` `FIZZRA_DB_DSN` `FIZZRA_WORKSPACE` `FIZZRA_CONCURRENCY`
+环境变量可覆盖：
+- 服务与运行：`FIZZRA_HOST`、`FIZZRA_PORT`、`FIZZRA_MODE`、`FIZZRA_DB_DSN`、`FIZZRA_WORKSPACE`、`FIZZRA_CONCURRENCY`
+- 工具发现：`FIZZRA_TOOLS_DIR`、`FIZZRA_<TOOL>_HOME`（如 `FIZZRA_PMD_HOME`、`FIZZRA_SPOTBUGS_HOME`）
 
 ---
 
@@ -315,7 +335,7 @@ fizzra rules check     # 校验所有正则能否编译
 
 ### 修复建议：每条规则都带 before/after 代码
 
-**只报告问题不给修改方向的审查工具是半成品。**示例会出现在**看板抽屉、独立 issue 页面、HTML 报告**里，并且**存在 issue 上而非规则上** —— 所以历史问题永远保留它被报出时的建议，即使规则后来改了。
+**只报告问题不给修改方向的审查工具是半成品。** 示例会出现在**看板抽屉、独立 issue 页面、HTML 报告**里，并且**存在 issue 上而非规则上**——所以历史问题永远保留它被报出时的建议，即使规则后来改了。
 
 在 issue 列表里带示例的行会显示绿色的 `fix available` 标记。
 
@@ -339,11 +359,11 @@ rules:
 
 也可以在 Web UI 的 **Rules** 页面创建和编辑。等级：`critical`、`error`、`warning`、`info`。
 
-### 规则引擎的两个过滤器
+### 规则引擎的三个过滤器
 
 正则匹配源码行本身误报率极高，所以引擎会自动处理：
 
-1. **注释永不匹配** —— 规则不该在描述这个反模式的文档上触发
+1. **注释永不匹配** —— 规则不该在描述这个反模式的文档上触发（已覆盖 Go、Python、JS/TS、Rust、Java、C#、C/C++、PHP 词法）
 2. **字符串字面量永不匹配** —— 否则规则会匹配到它自己的模式文本
 3. **循环作用域** —— 规则可声明 `requireLoop: true`，只在循环体内报告。这让 `defer` 在循环里能报出真问题，而不会误报循环外的 `defer wg.Done()`
 
@@ -351,11 +371,11 @@ rules:
 
 ## Wails 专项检查
 
-`wails` 分析器是这个工具相对于 golangci-lint 包装器的核心价值。它用 Go AST 而非正则，因为关键问题是**调用出现在哪里**。
+`wails` 分析器是这个工具相对于普通 linter 包装器的特色能力。它基于 Go AST 而非正则，因为关键问题是**调用出现在哪里**。
 
-**项目结构** —— `wails.json`、`frontend/`、`main.go`、`go.mod`、`.gitignore` 完整性、v1/v2 配置漂移。对普通 Go 项目**完全静默**。
-
-**运行时 API**：
+- **框架隔离** —— 通过 `KindScoped` 严格限定仅在 `Go + Wails` 项目启用，纯 Go 项目自动跳过，不会产生噪音；判断项目是否导入 Wails 时直接解析 `go.mod` 与 Go AST `import` 声明，避免源码注释或字符串字面量触发误判。
+- **项目结构** —— `wails.json`、`frontend/`、`main.go`、`go.mod`、`.gitignore` 完整性、v1/v2 配置漂移。
+- **运行时 API**：
 
 | 检查 | 为什么重要 |
 |---|---|
@@ -367,9 +387,7 @@ rules:
 | `BrowserOpenURL` 未校验 URL | `file://` 和自定义 scheme 会触达本地处理器，攻击者可控的链接等于本地代码执行。字面量的非 http URL 报 **critical** |
 | 匿名 struct 作为事件载荷 | 含非导出字段的载荷在 JS 侧序列化成空对象 |
 
-**绑定设计** —— 统计暴露给 JavaScript 的方法数量、标记过大的接口面、标记无 nil 保护的解引用（前端可能在 `OnStartup` 前调用）、标记做了 I/O 却不返回 error 的方法。
-
-这些都同时锁定了**正例**和**不该报的写法**（批量发送、已校验的 URL、`OnStartup` 里的窗口调用）。
+- **绑定设计** —— 统计暴露给 JavaScript 的方法数量、标记过大的接口面、标记无 nil 保护的解引用（前端可能在 `OnStartup` 前调用）、标记做了 I/O 却不返回 error 的方法。
 
 ---
 
@@ -377,7 +395,7 @@ rules:
 
 ### 分数构成
 
-```
+```text
 Score = 0.30·Security + 0.30·Bug risk + 0.20·Maintainability + 0.12·Complexity + 0.08·Coverage
 ```
 
@@ -386,8 +404,8 @@ Score = 0.30·Security + 0.30·Bug risk + 0.20·Maintainability + 0.12·Complexi
 - **Security** —— 每个 critical 扣 22%，另加对数项，所以数量持续起作用（5 个和 500 个 critical 分数明显不同）
 - **Bug risk** —— 每千行 warning 密度，参照点刻意宽松（25/千行才见底）。基于规则的工具总会报出些东西，把几条建议当严重缺陷对待，只会让人关掉工具
 - **Maintainability** —— 重复度对标 25% 上限，外加对完全无注释的小幅扣分
-- **Complexity** —— 平均圈复杂度，加上对最差函数的封顶扣分
-- **Coverage** —— 读取 `coverage.out`。**Fizzra 从不运行你的测试**：扫描时执行任意项目代码是安全和可靠性问题
+- **Complexity** —— 平均圈复杂度，加上对最差函数的封顶扣分（Go 走 AST 精确计算，Java / C# / C++ / PHP 为词法估算值，其余未测量语言不按满分计而是自动重新归一）
+- **Coverage** —— 读取 `coverage.out` / `lcov` / Cobertura / Istanbul 覆盖率报告。**Fizzra 从不运行你的测试**：扫描时执行任意项目代码是安全和可靠性问题
 
 等级：`A+ ≥95`、`A ≥90`、`B+ ≥85`、`B ≥80`、`C ≥70`、`D ≥60`、`F`
 
@@ -402,11 +420,11 @@ quality:
   minCoverage: 0
 ```
 
-每个项目可以在 Web UI 里单独覆盖全局配置。**所有失败条件都会列出，不只是第一条**，方便一次改完。
+每个项目可以在 Web UI 的「设置」页单独覆盖全局配置，并支持开启「忽略测试文件」与填写「自定义忽略路径」（双层过滤内置与外部分析器结果）。**所有失败条件都会列出，不只是第一条**，方便一次改完。
 
-门禁失败的三种表现：Web 显示失败 · CLI 返回非 `0`· CI 阻断。
+门禁失败的三种表现：Web 显示失败 · CLI 返回非 `0` · CI 阻断。
 
-门禁还有一道**否决**：如果这次扫描没有任何分析器真正检查过代码（全部跳过或失败），即使各项指标都通过，门禁也**强制失败**。一个什么都没查的扫描报高分，比报错危险得多。
+门禁还有一道**否决**：如果这次扫描没有任何分析器真正检查过代码（全部跳过或失败），或者有分析器崩溃 / 超时，即使各项指标都通过，门禁也**强制失败**。一个什么都没查的扫描报高分，比报错危险得多。
 
 ---
 
@@ -416,46 +434,35 @@ quality:
 fizzra ci . --format sarif --output fizzra.sarif --fail-on critical,error
 ```
 
-现成模板在 [`deploy/`](deploy/)：
+现成模板与 Composite Action 都在仓库中：
 
-- [`deploy/github-actions.yml`](deploy/github-actions.yml) —— 扫描、上传 SARIF（问题会内联标注在 PR diff 上）、上传 HTML 报告、门禁失败时让 job 失败
-- [`deploy/gitlab-ci.yml`](deploy/gitlab-ci.yml) —— 同上，另有一个不阻断的 MR 咨询任务
+- [`action.yml`](action.yml) —— 3 行接入 GitHub Actions，自动下载对应平台二进制、跑扫描、打包 SARIF / JSON / HTML 制品并上传代码扫描标注
+- [`deploy/github-actions.yml`](deploy/github-actions.yml) —— 开箱可复制的完整工作流模板，按语言分成独立区块，保留自己需要的语言、删掉其余即可
+- [`deploy/gitlab-ci.yml`](deploy/gitlab-ci.yml) —— GitLab CI 模板，含一个不阻断的 MR 咨询任务
 
 两个模板都会**先上传报告再让构建失败**，SARIF 恰恰在门禁失败时最有用。
 
-### 选择要安装的分析器工具
-
-默认只有 Go 的必装工具，其余 19 个分析器按语言可选。缺工具的后果不是失败，而是**跳过**——扫描会如实报 `INCOMPLETE` 并让门禁失败，不会假通过。所以装哪些只影响检测面，不影响正确性。
-
-GitHub 模板用 `with-analyzers` 控制安装哪些，取值是空格分隔的语言列表：
+### 最小的 GitHub Actions 用法（Composite Action）
 
 ```yaml
-with-analyzers: go                     # 默认：golangci-lint、gosec、govulncheck
-with-analyzers: go js python           # 再加 JS/TS 与 Python 的工具
-with-analyzers: all                    # 全部语言
-```
-
-支持的分组：`go`、`js`、`python`、`rust`、`java`、`csharp`、`cpp`、`php`、`all`。分组是**整词匹配**，所以 `js` 不会连带触发其他语言（例如 `java`）。
-
-这个输入只挂在 `workflow_dispatch` 下。**push 和 pull request 触发时 `inputs` 为空，一律走默认的 `go`。** 有两种用法：
-
-- 想按需多装：在 Actions 页面手动 **Run workflow**，填 `with-analyzers`
-- 想推送时也全量扫：把模板里那一步的 `inputs.with-analyzers || 'go'` 改成 `'all'`，或把 `default: go` 改成 `default: all`
-
-每个语言对应哪个工具、在 Ubuntu 上怎么装，见 [`deploy/README.md`](deploy/README.md) 的语言矩阵。
-
-最小的 GitHub Actions 用法：
-
-```yaml
-- name: Fizzra
-  run: fizzra ci . --format sarif --output fizzra.sarif
-
-- name: Upload SARIF
-  if: always()
-  uses: github/codeql-action/upload-sarif@v3
+- uses: actions/setup-go@v6
   with:
-    sarif_file: fizzra.sarif
+    go-version-file: go.mod
+
+- name: Install Go linters
+  run: |
+    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+    go install github.com/securego/gosec/v2/cmd/gosec@latest
+    go install golang.org/x/vuln/cmd/govulncheck@latest
+    echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+- uses: RoLingG/fizzra@v0.2.0
+  with:
+    fail-on: critical,error
+    reports: sarif,html
 ```
+
+各语言在 Ubuntu Runner 上的完整安装命令与 Composite Action 参数说明，见 [`deploy/README.md`](deploy/README.md)。
 
 ### 本地 pre-commit
 
@@ -468,7 +475,7 @@ fizzra scan . --quiet --analyzers custom,metrics --fail-on critical || {
 }
 ```
 
-只跑始终可用的分析器，不依赖任何外部工具。
+只跑始终可用的内置分析器，不依赖任何外部工具。
 
 ---
 
@@ -482,12 +489,12 @@ fizzra scan . --quiet --analyzers custom,metrics --fail-on critical || {
 
 | 文档 | 内容 |
 |---|---|
-| [guide/cli.md](guide/cli.md) | 全部命令行参数、组合用法与退出码 |
-| [guide/analyzers.md](guide/analyzers.md) | 分析器一览、工具安装、检查项开关与边界 |
-| [guide/faq.md](guide/faq.md) | 常见问题：跳过、误报、覆盖率、配置写法 |
+| [guide/cli.md](guide/cli.md) | 全部命令行参数、环境变量、组合用法与退出码 |
+| [guide/analyzers.md](guide/analyzers.md) | 34 个分析器一览、免 PATH 发现、工具安装、检查项开关与边界 |
+| [guide/faq.md](guide/faq.md) | 常见问题：跳过、误报与忽略路径、覆盖率、配置写法 |
 | [guide/design.md](guide/design.md) | 设计取舍：为什么用 SQLite 而不是 PostgreSQL |
-| [guide/development.md](guide/development.md) | 开发、测试、验收与扩展 |
-| [deploy/README.md](deploy/README.md) | GitHub Actions composite action 的完整用法 |
+| [guide/development.md](guide/development.md) | 开发、测试、验收清单与扩展方式 |
+| [deploy/README.md](deploy/README.md) | GitHub Actions Composite Action 与 CI 语言工具矩阵 |
 
 ---
 

@@ -22,9 +22,9 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: '1.27.3'   # must satisfy go.mod
+          go-version-file: go.mod
 
-      - uses: RoLingG/fizzra@v0.1.8
+      - uses: RoLingG/fizzra@v0.2.0
         with:
           fail-on: critical
 ```
@@ -38,9 +38,11 @@ cannot alter your pipeline without you deciding to take it.
 
 ### Install the toolchains first
 
-**Fizzra does not install anything.** It looks for each analyzer's tool on
-PATH and skips the ones it cannot find. Two separate things have to be in
-place before the scan:
+**Fizzra does not install anything.** It discovers tools from multiple channels
+— `PATH`, `FIZZRA_TOOLS_DIR`, a `tools/` directory next to the binary,
+language-specific defaults (such as `$GOPATH/bin`, `~/.cargo/bin`,
+`~/.dotnet/tools`), and `FIZZRA_<TOOL>_HOME` — and skips any analyzer whose
+tool cannot be found. Two separate things have to be in place before the scan:
 
 1. The **language runtime**, from the official setup action — Go, Python,
    Node, the JDK and so on.
@@ -52,14 +54,15 @@ so a scan with no setup still passes — it just checked less.
 
 | Language | Setup step | Then install the linter |
 | --- | --- | --- |
-| Go | `actions/setup-go@v6` | `go install` the four tools from the matrix below |
-| Python | `actions/setup-python@v6` | `pip install ruff` |
-| JS / TS | `actions/setup-node@v6` + `npm ci` | `npm i -g oxlint @biomejs/biome`; `tsc` comes from the project |
+| Go | `actions/setup-go@v6` | `go install` the Go tools from the matrix below |
+| Python | `actions/setup-python@v6` | `pip install ruff ty bandit` |
+| JS / TS | `actions/setup-node@v6` + `npm ci` | `npm i -g oxlint @biomejs/biome knip dependency-cruiser jscpd`; `tsc` comes from the project |
 | Rust | `dtolnay/rust-toolchain@stable` or rustup | `rustup component add clippy rustfmt`, `cargo install cargo-audit --locked` |
 | Java | `actions/setup-java@v6` | download PMD and SpotBugs releases |
 | C# | `actions/setup-dotnet@v4` | `dotnet tool install --global Roslynator.DotNet.Cli` |
 | C / C++ | — | `sudo apt-get install cppcheck clang-tidy` |
 | PHP | `shivammathur/setup-php@v2` | download `phpstan.phar` |
+| Cross-language | — | install `gitleaks`, `shellcheck`, `hadolint`, `actionlint`, `trivy`, `osv-scanner` as needed |
 
 A repository with several languages combines the rows it needs. The
 [language matrix](#language-matrix) below has the exact commands, versions and
@@ -71,11 +74,11 @@ the installed toolchain is older than the module declares.
 
 To check what a runner actually has, run `fizzra analyzers` in a step placed
 **after** this action — the action puts the binary on PATH for the rest of the
-job. It lists every analyzer as `ready` or `missing`, with the install command
-for the missing ones:
+job. It lists every analyzer (all 34) as `ready` or `missing`, with the install
+command for the missing ones:
 
 ```yaml
-- uses: RoLingG/fizzra@v0.1.8
+- uses: RoLingG/fizzra@v0.2.0
 - run: fizzra analyzers
 ```
 
@@ -121,7 +124,7 @@ Two independent ways to fail a build. `fail-on` counts findings by severity;
 
 ```yaml
 # Fail on any critical or error finding, and also below 80 points.
-- uses: RoLingG/fizzra@v0.1.8
+- uses: RoLingG/fizzra@v0.2.0
   with:
     fail-on: critical,error
     min-score: '80'
@@ -137,7 +140,7 @@ One list of formats. Every file it names is written from the **same analysis**
 
 ```yaml
 # SARIF for code scanning plus JSON and HTML for humans.
-- uses: RoLingG/fizzra@v0.1.8
+- uses: RoLingG/fizzra@v0.2.0
   with:
     reports: sarif,json,html
 ```
@@ -166,11 +169,11 @@ pushed to code scanning, not whether it is produced. Asking for `sarif` in
 
 #### `analyzers`
 
-Empty runs every analyzer applicable to the detected language. Naming a subset
-is how you trade coverage for speed:
+Empty runs every analyzer applicable to the detected language and framework.
+Naming a subset is how you trade coverage for speed:
 
 ```yaml
-- uses: RoLingG/fizzra@v0.1.8
+- uses: RoLingG/fizzra@v0.2.0
   with:
     analyzers: custom,metrics      # no external tools needed, runs in seconds
 ```
@@ -181,7 +184,7 @@ Scans a subdirectory instead of the repository root. Useful in a monorepo
 where each package has its own workflow:
 
 ```yaml
-- uses: RoLingG/fizzra@v0.1.8
+- uses: RoLingG/fizzra@v0.2.0
   with:
     path: services/api
 ```
@@ -197,7 +200,7 @@ where each package has its own workflow:
 Consume them in later steps:
 
 ```yaml
-- uses: RoLingG/fizzra@v0.1.8
+- uses: RoLingG/fizzra@v0.2.0
   id: scan
 
 - run: echo "Scored ${{ steps.scan.outputs.score }} (${{ steps.scan.outputs.gate }})"
@@ -222,7 +225,7 @@ lower scores enforced, set `min-score`; to make warnings fail, widen `fail-on`.
 ## The template workflow
 
 `github-actions.yml` and `gitlab-ci.yml` drop into a repository. Copy the one you
-need into `.github/workflows/` or use it as a `include:` target.
+need into `.github/workflows/` or use it as an `include:` target.
 
 External analyzers are optional. An analyzer whose tool is not installed is
 reported as **skipped**, not failed. Install the tools for the languages your
@@ -230,56 +233,64 @@ repository actually uses.
 
 ### Installing the tools
 
-`github-actions.yml` installs the Go tools unconditionally and gates everything
-else on the `with-analyzers` input, which takes a space-separated list. It is
-only exposed through `workflow_dispatch`; on push and pull request it defaults
-to `go`. Trigger a manual run to install more, or hardcode the value by passing
-it to the reusable workflow.
+`github-actions.yml` is structured into self-contained, commented per-language
+blocks (runtime setup + linter install), followed by the `RoLingG/fizzra`
+composite action step. Copy the file into `.github/workflows/fizzra.yml`, keep
+or uncomment the blocks for your repository's languages, delete the rest, and
+pin `uses:` / `version:` to a release tag. You can also place standalone
+binaries in a single directory and point `FIZZRA_TOOLS_DIR` at it instead of
+editing `PATH`.
 
 `gitlab-ci.yml` pins the `golang` image and installs only the Go tools. Adding
 another language there means switching to a base image that carries that
 toolchain, or installing it in `before_script`; the matrix below is what to
 install either way.
 
-```yaml
-with-analyzers: go                     # default: golangci-lint, gosec, govulncheck
-with-analyzers: go js python           # add JavaScript and Python tools
-with-analyzers: all                    # every language below
-```
-
 ## Language matrix
 
 | Language | Analyzer | Tool | Ubuntu install | Notes |
 | --- | --- | --- | --- | --- |
-| Go | golangci | `golangci-lint` | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest` | |
-| Go | gosec | `gosec` | `go install github.com/securego/gosec/v2/cmd/gosec@latest` | |
-| Go | vulnerability | `govulncheck` | `go install golang.org/x/vuln/cmd/govulncheck@latest` | Needs network unless `--offline`. |
-| Go | gofmt, govet | `gofmt`, `go` | part of the Go toolchain | |
-| JS/TS | oxlint | `oxlint` | `npm i -g oxlint` | Or `npx` from the project's `node_modules`. |
-| JS/TS | biome | `biome` | `npm i -g @biomejs/biome` | |
-| JS/TS | tsc | `npx` (project's TypeScript) | `npm install --save-dev typescript` in the project | Also needs `vue-tsc` for `.vue` files. Installing globally has no effect: the analyzer runs the project's own compiler. |
-| Python | ruff | `ruff` | `pip install ruff` | Falls back to `python -m ruff`. |
-| Rust | clippy, rustfmt | `cargo` | `rustup component add clippy rustfmt` | |
-| Rust | cargo-audit | `cargo-audit` | `cargo install cargo-audit --locked` | Needs network unless `--offline`. |
-| Java | pmd | `pmd` | download `pmd-dist-*-bin.zip` from https://github.com/pmd/pmd/releases, add `bin/` to PATH | Or set `FIZZRA_PMD_HOME`. |
-| Java | spotbugs | `spotbugs` | download `spotbugs-*.tgz` from https://github.com/spotbugs/spotbugs/releases, add `bin/` to PATH | Or set `FIZZRA_SPOTBUGS_HOME`. Uses the launcher, not the jar. |
-| C# | roslynator | `roslynator` | `dotnet tool install --global Roslynator.DotNet.Cli` | Add `~/.dotnet/tools` to PATH. |
-| C/C++ | cppcheck | `cppcheck` | `sudo apt-get install cppcheck`, or download from https://github.com/cppcheck-opensource/cppcheck/releases | |
-| C/C++ | clang-tidy | `clang-tidy` | `sudo apt-get install clang-tidy`, or `pip install clang-tidy` | Several hundred MB via apt; the most expensive tool to install. |
-| PHP | phpstan | `phpstan`, `phpstan.phar` | download `phpstan.phar` from https://github.com/phpstan/phpstan/releases, plus `sudo apt-get install php-cli` | Or set `FIZZRA_PHPSTAN_HOME`. |
+| Go | `golangci` | `golangci-lint` | `go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest` | |
+| Go | `staticcheck` | `staticcheck` | `go install honnef.co/go/tools/cmd/staticcheck@latest` | |
+| Go | `gosec` | `gosec` | `go install github.com/securego/gosec/v2/cmd/gosec@latest` | |
+| Go | `govulncheck` | `govulncheck` | `go install golang.org/x/vuln/cmd/govulncheck@latest` | Needs network unless `--offline`. |
+| Go | `deadcode` | `deadcode` | `go install golang.org/x/tools/cmd/deadcode@latest` | Unreachable function detection. |
+| Go | `gofmt`, `go-vet` | `gofmt`, `go` | part of the Go toolchain | |
+| JS/TS | `oxlint` | `oxlint` | `npm i -g oxlint` | Or `npx` from the project's `node_modules`. |
+| JS/TS | `biome` | `biome` | `npm i -g @biomejs/biome` | |
+| JS/TS | `tsc` | `npx` (project's TypeScript) | `npm install --save-dev typescript` in the project | Also needs `vue-tsc` for `.vue` files. Installing globally has no effect: the analyzer runs the project's own compiler. |
+| JS/TS | `knip` | `knip` | `npm i -g knip` | Unused files, exports and dependencies. Also checks project `node_modules`. |
+| JS/TS | `depcruise` | `depcruise` | `npm i -g dependency-cruiser` | Circular dependencies & orphan modules. |
+| JS/TS | `jscpd` | `jscpd` | `npm i -g jscpd` | Code clone / copy-paste detection. |
+| Python | `ruff` | `ruff` | `pip install ruff` | Falls back to `python -m ruff`. |
+| Python | `ty` | `ty` | `pip install ty` | Fast Python type checker (Astral). |
+| Python | `bandit` | `bandit` | `pip install bandit` | Python security linter (deduped against `ruff` `S*`). |
+| Rust | `clippy`, `rustfmt` | `cargo` | `rustup component add clippy rustfmt` | |
+| Rust | `cargo-audit` | `cargo-audit` | `cargo install cargo-audit --locked` | Needs network unless `--offline`. |
+| Java | `pmd` | `pmd` | download `pmd-dist-*-bin.zip` from https://github.com/pmd/pmd/releases, add `bin/` to PATH | Or set `FIZZRA_PMD_HOME`. |
+| Java | `spotbugs` | `spotbugs` | download `spotbugs-*.tgz` from https://github.com/spotbugs/spotbugs/releases, add `bin/` to PATH | Or set `FIZZRA_SPOTBUGS_HOME`. Uses the launcher, not the jar. |
+| C# | `roslynator` | `roslynator` | `dotnet tool install --global Roslynator.DotNet.Cli` | Add `~/.dotnet/tools` to PATH. |
+| C/C++ | `cppcheck` | `cppcheck` | `sudo apt-get install cppcheck`, or download from https://github.com/cppcheck-opensource/cppcheck/releases | |
+| C/C++ | `clang-tidy` | `clang-tidy` | `sudo apt-get install clang-tidy`, or `pip install clang-tidy` | Several hundred MB via apt; the most expensive tool to install. |
+| PHP | `phpstan` | `phpstan`, `phpstan.phar` | download `phpstan.phar` from https://github.com/phpstan/phpstan/releases, plus `sudo apt-get install php-cli` | Or set `FIZZRA_PHPSTAN_HOME`. |
+| Multi-lang | `osv-scanner` | `osv-scanner` | `go install github.com/google/osv-scanner/v2/cmd/osv-scanner@latest` | Dependency CVEs for JS/TS, Python, Java, PHP, C# (skips Go & Rust). Needs network unless `--offline`. |
+| Cross-lang | `gitleaks` | `gitleaks` | download from https://github.com/gitleaks/gitleaks/releases | Secret & credential leak detection. |
+| Cross-lang | `shellcheck` | `shellcheck` | `sudo apt-get install shellcheck` | Shell script static analysis (only runs when `.sh`/`.bash`/`.ksh` files exist). |
+| Cross-lang | `hadolint` | `hadolint` | download from https://github.com/hadolint/hadolint/releases | Dockerfile linter (only runs when Dockerfiles exist). |
+| Cross-lang | `actionlint` | `actionlint` | `go install github.com/rhysd/actionlint/cmd/actionlint@latest` | GitHub Actions workflow linter (only runs when `.github/workflows/` exists). |
+| Cross-lang | `trivy` | `trivy` | download from https://github.com/aquasecurity/trivy/releases | Offline IaC misconfiguration check (`trivy config` for Terraform/K8s/Helm/Dockerfile). |
 
 The repository links above are the same ones the app shows in its missing-tool
-hints, and the ones the CI template downloads from. Prefer the project's own
-GitHub Releases page over a package-manager copy when both exist: it is the
-version the analyzer is tested against.
+hints. Prefer the project's own GitHub Releases page over a package-manager copy
+when both exist: it is the version the analyzer is tested against.
 
-Tools that are not language-specific (the `metrics` and `custom` rule engine
-analyzers) need no installation.
+Built-in analyzers (`custom`, `metrics`, and `wails` for Wails projects) need
+no installation.
 
 ## Checking what is available
 
 Run `fizzra analyzers` on the runner to list each analyzer as `ready` or
 `missing` along with the install hint for anything absent. A scan that skipped
-an analyzer because its tool was missing marks the result as incomplete, so a
-green gate with partial coverage is reported as such rather than as a clean
-pass.
+an analyzer because its tool was missing records the skipped analyzers in the
+summary; if **every** analyzer was skipped, the scan is marked incomplete and
+the gate fails unless `allow-skipped: true` is set.

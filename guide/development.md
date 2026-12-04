@@ -9,7 +9,7 @@
 go test -race ./backend/...
 ```
 
-`-race` 不能省，数据竞态就是靠它发现的。九个包全绿说明后端正常。
+`-race` 不能省，数据竞态就是靠它发现的。后端 12 个含测试的包全部通过说明后端正常。
 
 ## 分层测试
 
@@ -25,19 +25,20 @@ go tool cover -html=cov.out
 
 # 前端（这几项不依赖测试文件，公开副本里同样可用）
 cd frontend
+npm run verify                               # 一键串联：typecheck + locales + theme + build
 npm run typecheck                            # 类型检查
 npm run check:locales                        # 校验中英词条完整性与复数形式
-npm run build                                # 构建，并自动验证产物能否真正启动
+npm run build                                # 构建，并自动执行 smoke:bundle + check:render + check:theme
 npm run check:render                         # 在模拟浏览器里验证主题与语言确实生效
 npm run check:served                         # 验证运行中的二进制内嵌了完整产物（需先 serve）
 npm run check:theme                          # 校验 Element Plus 组件是否都跟随主题
 ```
 
-> `npm run build` 串联了三步：类型检查 → 构建 → 启动验证。最后一步（`smoke:bundle`）会把产物在一个模拟浏览器里真正跑一遍，确认模块图能正确求值、Vue 能挂载。
+> `npm run build` 串联了五步：类型检查 → 构建 → 启动验证（`smoke:bundle`）→ 渲染验证（`check:render`）→ 主题覆盖校验（`check:theme`）。其中 `smoke:bundle` 会把产物在一个模拟浏览器里真正跑一遍，确认模块图能正确求值、Vue 能挂载。
 >
 > **这不是多余的仪式。** 产物白屏是最难靠肉眼发现的一类故障：构建成功、类型检查通过、所有 chunk 都能 200，但页面就是空的。原因是 Rollup 允许产出**循环的 chunk 依赖**，而 chunk 会在它 import 的那个 chunk 初始化完成之前就开始求值——于是某个库调用到了尚未定义的内部函数，浏览器只丢出一句 `t is not a function`。静态检查看不出这个问题，只有真正执行才能。
 
-> `npm run check:served` 面向的是**部署**而非构建：`go:embed` 在编译时快照文件，所以一个在最后一次前端构建之前编译出的二进制，会内嵌旧产物——它照样返回 200。这项检查会枚举浏览器将来会请求的每一个资源（含路由懒加载的 JS 与 CSS，共 25 个），逐一确认服务端答得上来，并用内容哈希比对二进制内嵌的入口 chunk 与当前构建产物是否一致。它拦的是「首页能打开、点导航才 404」那类故障。
+> `npm run check:served` 面向的是**部署**而非构建：`go:embed` 在编译时快照文件，所以一个在最后一次前端构建之前编译出的二进制，会内嵌旧产物——它照样返回 200。这项检查会枚举浏览器将来会请求的每一个资源（含路由懒加载的 JS 与 CSS），逐一确认服务端答得上来，并用内容哈希比对二进制内嵌的入口 chunk 与当前构建产物是否一致。它拦的是「首页能打开、点导航才 404」那类故障。
 
 ## 静态检查
 
@@ -66,7 +67,7 @@ go build -o fizzra.exe ./backend/cmd/fizzra
 **构建与 CLI**
 
 - [ ] `./fizzra.exe version` 打印版本
-- [ ] `./fizzra.exe analyzers` 如实显示哪些工具缺失（不谎报 ready）
+- [ ] `./fizzra.exe analyzers` 如实列出全部 34 个分析器的就绪/缺失状态（不谎报 ready）
 - [ ] `./fizzra.exe scan ./backend` 输出分数和问题统计
 - [ ] `./fizzra.exe ci ./backend` 退出码为 0
 
@@ -78,17 +79,24 @@ go build -o fizzra.exe ./backend/cmd/fizzra
 **Web 看板**
 
 - [ ] `./fizzra.exe serve` 后浏览器能打开 <http://127.0.0.1:8080>
-- [ ] 添加项目 → Scan now → 等扫描完成
+- [ ] 添加项目 → Scan now → 等扫描完成（并在扫描中测试 **取消扫描** 按钮，确认状态变为 `canceled`）
 - [ ] 项目详情 → Issues → 点任意一行，抽屉里有 **before/after 代码对比**
 - [ ] 带示例的行显示绿色 `fix available` 标记
 - [ ] 首次扫描的 issue 显示蓝色 `new` 标记；再扫一次后标记消失
 - [ ] 勾选 **New only** 后列表只剩新问题
 - [ ] Rules 页面能开关规则、修改等级
-- [ ] 扫描 Rust 项目后，`cargo-audit` 的问题带 **直接/传递依赖** 徽标，悬停显示完整依赖链
+- [ ] 扫描 Rust / npm / Composer 项目后，`cargo-audit` / `osv-scanner` 的问题带 **直接/传递依赖** 徽标，悬停显示完整依赖链
 - [ ] 问题列表顶部有**依赖问题说明**横幅，且不计入评分的条数正确
 - [ ] `./fizzra.exe ci ./backend --timeout 1ns` 后，**项目详情页出现「扫描未完成」告警**，列出失败的分析器（不是只有 CLI 才有提示）
+- [ ] 项目详情 → **Settings** 双栏布局对齐：
+  - [ ] Go 项目可切换 **纯 Go / Wails 应用**，切换后纯 Go 项目不运行 `wails` 分析器
+  - [ ] 勾选 **忽略测试文件** 后重扫，测试文件问题不再出现
+  - [ ] **自定义忽略路径** 支持输入添加、点击「浏览目录」选择项目内子目录、以及逐条删除，保存后生效
+  - [ ] **项目分析器** 切换为「自定义」时按内置 / 当前语言 / 通用工具分组展示，并支持一键全选、恢复推荐
+  - [ ] 右栏 **质量门禁** 表单可保存，重扫按新阈值判定
+- [ ] System 页面 → **工具发现渠道** 能通过输入或「浏览目录」增删自定义目录并点击 **重新探测** 立即生效
 - [ ] System 页面 → **扫描缓存** 区块显示各缓存状态与所在位置
-- [ ] System 页面 → **检查组** 点开 ruff 的配置抽屉，全部为中文（切到英文后为英文）
+- [ ] System 页面 → **检查组** 点开分析器配置抽屉，全部为中文（切到英文后为英文）
 
 **主题切换**
 
@@ -119,7 +127,7 @@ go build -o fizzra.exe ./backend/cmd/fizzra
 - [ ] 切换语言后，菜单、页头、表格、按钮、表单、抽屉全部变为中文，无需刷新
 - [ ] 浏览器标签页标题跟随语言变化
 - [ ] Dashboard 的风险句式、覆盖率提示等**整句**为中文，不是拼起来的碎片
-- [ ] 项目详情 5 个 tab（含 Settings 门禁表单）全中文
+- [ ] 项目详情 5 个 tab（含 Settings 扫描范围与门禁双栏表单）全中文
 - [ ] 规则抽屉里 message / advice / 修复建议说明为中文，**代码示例保持英文**
 - [ ] `el-pagination` 的分页文案为中文（验证 Element Plus 语言已跟随）
 - [ ] **保持项目新建弹窗打开**，切换语言后触发校验，报错文案跟着变
@@ -138,7 +146,7 @@ go build -o fizzra.exe ./backend/cmd/fizzra
 - [ ] 规则**不会**在 Python 注释（`#`）或 docstring（`"""`）里误报
 - [ ] 未测量的复杂度显示为 `not measured`，而不是 `avg 0.0`
 - [ ] **缺工具时门禁失败**：拿掉某个工具后扫描应报 INCOMPLETE，而不是给高分
-- [ ] **离线模式**：System 页打开开关后，cargo-audit 明显变快（不卡在联网）
+- [ ] **离线模式**：System 页打开开关后，`cargo-audit` / `osv-scanner` 明显变快（不卡在联网）
 
 **分析器检查项开关**
 
@@ -189,9 +197,6 @@ go build -o fizzra.exe ./backend/cmd/fizzra
 
 ---
 
-
-
-
 ## 日常命令
 
 ```bash
@@ -213,11 +218,12 @@ go test -coverprofile=cov.out ./backend/... && go tool cover -html=cov.out
 # 检查
 go vet ./backend/...
 gofmt -w backend/
+cd frontend && npm run verify        # 一键串联 typecheck + locales + theme + build
 cd frontend && npm run typecheck
-cd frontend && npm run check:locales   # 中英词条是否对齐、复数形式是否正确
-cd frontend && npm run check:render    # 主题与语言在产物里是否真的生效（需先 build）
-cd frontend && npm run check:served    # 二进制内嵌的产物是否完整（需先 serve）
-cd frontend && npm run check:theme     # Element Plus 组件的深色适配是否完整
+cd frontend && npm run check:locales # 中英词条是否对齐、复数形式是否正确
+cd frontend && npm run check:render  # 主题与语言在产物里是否真的生效（需先 build）
+cd frontend && npm run check:served  # 二进制内嵌的产物是否完整（需先 serve）
+cd frontend && npm run check:theme   # Element Plus 组件的深色适配是否完整
 
 # 用工具检查自己
 ./fizzra.exe scan ./backend
@@ -229,21 +235,32 @@ cd frontend && npm run check:theme     # Element Plus 组件的深色适配是�
 ```
 fizzra/
 ├── backend/
-│   ├── cmd/fizzra/          入口：serve / scan / ci / report / rules
+│   ├── cmd/fizzra/          入口：serve / scan / ci / report / rules / analyzers / version
 │   └── internal/
-│       ├── analyzer/          插件契约、注册表、22 个分析器
-│       ├── rule/              规则引擎 + 24 条内置规则（含修复示例）
+│       ├── analyzer/          插件契约、注册表、多渠道工具发现、34 个分析器
+│       ├── engine/            并发扫描引擎与 SSE 事件广播（EventHub）
+│       ├── rule/              规则引擎 + 内置规则（含修复示例）
 │       ├── quality/           评分与门禁
-│       ├── service/           业务逻辑、分析引擎
-│       ├── task/              异步工作池
-│       ├── store/             持久化（接口 + SQLite 实现）
+│       ├── service/           按领域拆分的服务层（project / analysis / issue / gate / rule / system / settings）
+│       ├── task/              异步工作池（含取消与优雅停机）
+│       ├── store/             持久化（接口 + SQLite 实现，含运行时 settings）
 │       ├── model/             领域模型
 │       ├── api/               HTTP 处理器、路由、中间件
 │       ├── report/            JSON / HTML / SARIF 渲染
 │       ├── config/            配置加载与校验
 │       ├── logger/            结构化日志
-│       └── web/               内嵌看板
-├── frontend/                  Vue 3 + TypeScript + Element Plus + ECharts + vue-i18n
+│       └── web/               内嵌看板（go:embed dist）
+├── frontend/
+│   └── src/
+│       ├── api/               类型化 API 客户端与 SSE 订阅
+│       ├── stores/            Pinia 全局状态（system / scan）
+│       ├── views/             页面视图（Dashboard / Projects / ProjectDetail / Rules / System）
+│       ├── components/        按领域拆分的组件（dashboard / issue / project / rules / system 及通用组件）
+│       ├── composables/       组合式逻辑（主题、分页、扫描事件等）
+│       ├── locales/           中英双语词条与规则文案映射
+│       ├── data/              分析器分组元数据与只读展示数据
+│       ├── utils/             格式化与工具函数
+│       └── styles/            设计令牌、深浅主题与 Element Plus 覆盖
 ├── cli/                       CLI 说明文档（CLI 本体在二进制里）
 ├── configs/                   配置示例
 └── deploy/                    CI 流程模板
@@ -261,29 +278,41 @@ fizzra/
 |---|---|
 | `rule` | 内置规则**不会**在注释、字符串字面量、自身定义上误报，同时**仍然**能查出真问题 |
 | `quality` | 1 个 critical 比 10 个 warning 扣分更多；分数单调且有界；每个维度都有解释 |
-| `analyzer` | 插件注册表、`ContextAware` 分发、去重、Wails 全套检查（正例 + 非正例）、可用性探测 |
-| `service` | 端到端：状态、指标、计数、指纹的持久化一致性 |
-| `api` | 请求绑定、状态码、响应信封、筛选、分页、CORS |
-| `store` | `fix` 列的迁移与往返 |
-| `config` | 未知 key 报错、非法值警告并纠正、别名兼容 |
-| `task` | panic 隔离、孤儿恢复、背压、优雅关闭、关停时回置任务 |
+| `analyzer` | 插件注册表、语言/框架作用域过滤（`LanguageScoped` / `KindScoped`）、去重、Wails 全套检查（正例 + 非正例）、多渠道探测与自定义忽略路径过滤 |
+| `service` | 端到端：扫描状态、取消、指标、计数、指纹与运行时设置的持久化一致性 |
+| `api` | 请求绑定、状态码、响应信封、筛选、分页、目录浏览、CORS |
+| `store` | 表迁移、`fix` / `ignore_paths` / `settings` 等列的读写往返 |
+| `config` | 未知 key 报错、分析器选项键与注册表一致性校验、非法值警告并纠正、别名兼容 |
+| `task` | panic 隔离、取消与终态回调、孤儿恢复、背压、优雅关闭、关停时回置任务 |
 
 ## 新增一个分析器
 
 只需两步：
 
-1. 在 `backend/internal/analyzer/` 新建文件，实现两个方法：
+1. 在 `backend/internal/analyzer/` 新建文件，实现最小契约 `Analyzer`：
 
 ```go
 type Analyzer interface {
     Name() string
-    Analyze(ctx context.Context, projectPath string) ([]Issue, error)
+    AnalyzeWithContext(ctx *Context) ([]Issue, error)
 }
 ```
 
-2. 在 `DefaultRegistry()` 里注册一行。
+宿主服务（日志、超时、规则引擎、尊重忽略规则的 `FileSet`、命令执行器、配置项访问器、离线/忽略测试标志）都挂在 `*Context` 上。
 
-需要宿主服务（规则引擎、文件集、命令执行器）就额外实现可选的 `ContextAware` 接口，简单插件不用关心这些。
+按需实现以下可选接口，宿主会自动接管探测、过滤、安装提示与界面展示：
+
+- `Describable`：声明描述、分类（`lint` / `security` / `vulnerability` / `metrics` / `wails` / `custom`）及依赖的外部工具名；
+- `LanguageScoped`：限定适用语言（不实现表示跨语言适用）；
+- `KindScoped`：限定适用框架（如 `wails`，不实现表示不限定框架）；
+- `ProjectScoped`：需要按项目目录探测本地依赖（如 `node_modules/.bin`）时实现；
+- `Probeable`：支持多种备选调用方式（如 `ruff` 回退到 `python -m ruff`）时实现；
+- `Installable`：提供准确的安装提示命令；
+- `OptionProvider`：向配置文件与 Web 看板暴露布尔检查开关。
+
+2. 在 `backend/internal/analyzer/registry.go` 的 `DefaultRegistry()` 里注册一行。
+
+> 如果实现了 `OptionProvider`，别忘了同步更新 `backend/internal/config/validate.go` 中的 `knownAnalyzerOptionKeys`，并在 `configs/fizzra.example.yaml` 与 `guide/analyzers.md` 中补充对应键名说明（`config` 包的测试会校验注册表与配置白名单是否一致）。
 
 ## 新增一条内置规则（含中文文案）
 

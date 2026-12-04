@@ -6,6 +6,10 @@
 #
 # Every value below is optional: the defaults shown here are what Fizzra uses
 # when a key is absent, so an empty file behaves identically.
+#
+# Runtime changes made in the Web UI System page (offline mode, custom toolDirs,
+# per-analyzer options) are persisted in SQLite and override file defaults on
+# subsequent restarts.
 
 server:
   # Bind address. Keep the default loopback address unless you deliberately want
@@ -31,8 +35,8 @@ workspace:
   root: ~/.fizzra/workspace
 
 scan:
-  # How many analyses run at the same time. Each one may spawn golangci-lint,
-  # gosec and friends, so keep this at or below your CPU core count.
+  # How many analyses run at the same time. Each one may spawn external
+  # linters in parallel, so keep this at or below your CPU core count.
   concurrency: 2
   # Wall-clock budget for a whole analysis.
   timeout: 10m
@@ -40,6 +44,14 @@ scan:
   perToolTimeout: 3m
   # Restrict which analyzers may run. Empty means "every registered analyzer".
   # enabledAnalyzers: [custom, metrics, wails, gofmt]
+  #
+  # Extra local directories to search for external linter binaries without
+  # modifying system PATH. Supports absolute paths, relative paths and `~`,
+  # and searches up to 3 levels of extracted subdirectories (e.g. pmd-bin-*/bin/).
+  # Also configurable at runtime from the System page (with hot reprobe).
+  # toolDirs:
+  #   - ~/fizzra-tools
+  #   - ./tools
   #
   # Try `go install` for missing tools on first use. Off by default: it writes
   # to your GOPATH and makes the first scan slow.
@@ -50,64 +62,90 @@ scan:
 
   # Stop analyzers from reaching the network.
   #
-  # Two of them fetch an advisory database before they can report anything:
-  # cargo-audit clones RustSec, govulncheck pulls the Go vulnerability database.
-  # On a machine without outbound access that fetch does not fail fast — it
-  # blocks until the socket times out, turning a two-second scan into a
-  # minute-long one that then reports nothing.
+  # Three vulnerability scanners normally query remote advisory databases:
+  # cargo-audit clones RustSec, govulncheck pulls the Go vulnerability database,
+  # and osv-scanner queries the OSV API. On a machine without outbound access
+  # those fetches can hang until socket timeout.
   #
-  # The two are handled differently, because they degrade differently:
+  # Each degrades as cleanly as its upstream tool allows:
   #
-  #   cargo-audit   keeps running against the local advisory database (`--no-fetch`).
-  #                 Still reports findings, just against a snapshot that may be
-  #                 stale. Needs one online run first to have that snapshot.
-  #   govulncheck   skips entirely, with a reason. It has no local-database mode,
-  #                 and a Go vulnerability report against a stale database is
-  #                 worse than none. A skip is visible in the UI and can veto an
-  #                 otherwise-passing gate, so this is not a silent no-op.
+  #   cargo-audit   runs with `--no-fetch` against the local advisory snapshot
+  #                 (requires one prior online run to populate the cache).
+  #   osv-scanner   runs with `--offline` against the local OSV cache.
+  #   govulncheck   skips entirely with a reason (it has no local-database mode).
   #
+  # Note: `trivy` always runs offline in IaC config mode using embedded rules.
   # Also settable per analyzer below, and at runtime from the System page.
   offline: false
 
   # Per-analyzer settings, keyed by analyzer name.
   #
-  #   cargo-audit.offline: "true"          use the local advisory database, no fetching
-  #   cargo-audit.scoredTransitive: "true" count dependency-advisory findings in the score
-  #   ruff.<group>: "true"                 enable an optional Python check group
-  #
   # Values are strings so a typo is a startup error rather than a silent false.
-  # An unknown setting name is rejected, not stored: a switch that does nothing
-  # is worse than one that fails, because you would never learn it had no effect.
+  # An unknown analyzer or option name is rejected with a closest-match hint.
   #
   # Every analyzer that has settings declares them, and the System page renders a
-  # control for each — so this list is discoverable in the UI rather than needing
-  # to be looked up here.
+  # control for each — so this list is also discoverable directly in the UI.
   #
   # analyzerOptions:
+  #   # --- Vulnerability scanners ---
   #   cargo-audit:
-  #     offline: "true"
-  #     # Off by default. cargo-audit reports vulnerabilities in *dependencies*,
-  #     # not in code the team wrote — only a `cargo update` fixes them, and that
-  #     # is often blocked by a pin outside the team's control. Counting them by
-  #     # default meant a project could not reach a passing score by any change it
-  #     # was able to make. The findings still appear, still carry a
-  #     # direct/transitive badge, and still block `maxCritical`/`maxHigh`; they
-  #     # are excluded from the weighted score only.
+  #     offline: "true"             # use local RustSec cache (`--no-fetch`)
+  #     # Off by default: transitive dependency CVEs still appear with a
+  #     # dependency-chain badge and still enforce critical/high gates, while
+  #     # this toggle controls whether they deduct from the weighted score.
   #     scoredTransitive: "true"
+  #   govulncheck:
+  #     offline: "true"             # skip govulncheck instead of contacting vuln.go.dev
+  #   osv-scanner:
+  #     offline: "true"             # use local OSV cache (`--offline`)
+  #     scoredTransitive: "true"    # count transitive lockfile CVEs in the weighted score
+  #
+  #   # --- Go ---
+  #   deadcode:
+  #     includeTests: "true"        # pass `-test` so test functions count as entry points
+  #     includeGenerated: "true"    # pass `-generated` to report unreachable generated helpers
+  #
+  #   # --- Python ---
   #   ruff:
-  #     # Off by default. Each covers a category where "is this a problem" is a
-  #     # team's policy rather than a fact, and turning them all on produced 1,271
-  #     # findings on a real 5,500-line project — mostly line length and missing
-  #     # docstrings. Style findings map to `info`, so they appear without moving
-  #     # the quality gate.
-  #     style: "true"          # line length, whitespace, blank lines
-  #     docstrings: "true"     # missing or malformed docstrings
-  #     annotations: "true"    # missing type annotations
-  #     copyright: "true"      # missing copyright header
-  #     naming: "true"         # PEP 8 naming conventions
-  #     pandas: "true"         # pandas anti-patterns
-  #     quotes: "true"         # quote style consistency
-  #     todo: "true"           # TODO comment formatting
+  #     # Off by default: style/policy groups map to `info` so they surface
+  #     # without moving the default quality gate.
+  #     style: "true"               # line length, whitespace, blank lines
+  #     docstrings: "true"          # missing or malformed docstrings
+  #     annotations: "true"         # missing type annotations
+  #     copyright: "true"           # missing copyright header
+  #     naming: "true"              # PEP 8 naming conventions
+  #     pandas: "true"              # pandas anti-patterns
+  #     quotes: "true"              # quote style consistency
+  #     todo: "true"                # TODO comment formatting
+  #   bandit:
+  #     includeTests: "true"        # also scan Python test directories and test_*.py
+  #
+  #   # --- JavaScript / TypeScript ---
+  #   oxlint:
+  #     vuePlugin: "true"           # on by default: enable 31 Vue template rules
+  #     suspicious: "true"          # `-W suspicious`
+  #     perf: "true"                # `-W perf`
+  #     promise: "true"             # `--promise-plugin`
+  #     import: "true"              # `--import-plugin`
+  #     react: "true"               # `--react-plugin`
+  #     a11y: "true"                # `--jsx-a11y-plugin`
+  #     node: "true"                # `--node-plugin`
+  #   biome:
+  #     css: "true"                 # on by default: lint `.css` stylesheets
+  #   knip:
+  #     unusedExports: "true"       # report unused exported symbols
+  #     unusedTypes: "true"         # report unused exported TypeScript types
+  #   depcruise:
+  #     orphans: "true"             # report modules with neither incoming nor outgoing imports
+  #     typeOnlyCycles: "true"      # include circular `import type` cycles
+  #   jscpd:
+  #     includeTests: "true"        # also check test/spec files for copy-paste clones
+  #
+  #   # --- Cross-language security & IaC ---
+  #   gitleaks:
+  #     redact: "true"              # on by default: mask matched secret values before saving
+  #   trivy:
+  #     includeDockerfile: "true"   # on by default; turn off to avoid overlap with hadolint
 
 # Default quality gate. Per-project overrides live in the web UI and take
 # precedence over these values.
@@ -132,7 +170,7 @@ rules:
   - name: no-fmt-println
     severity: warning
     message: fmt.Println left in library code
-    advice: Use the project logger so the output can be filtered by level.
+    advice: Use the project logger so output can be filtered by level.
     patterns:
       - '^\s*fmt\.Print(ln|f)\s*\('
     paths:
