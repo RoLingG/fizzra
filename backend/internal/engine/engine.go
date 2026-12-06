@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rolingg/fizzra/backend/internal/analyzer"
@@ -33,15 +35,12 @@ type Engine struct {
 	Log      *slog.Logger
 	Registry *analyzer.Registry
 
-	// ruleMu 保护 ruleEngine 与 ruleEngineLang
-	ruleMu     sync.RWMutex
-	ruleEngine *rule.Engine
-	// ruleEngineLang 记录 ruleEngine 编译时所用的语言
+	// ruleMu 保护按语言缓存的规则引擎表
 	//
-	// 规则引擎的注释、字符串和循环作用域过滤器都依赖具体语言的语法，所以每种语言
-	// 各需一个实例。把语言标识和引擎放在一起，缓存命中时才能判断它是否真的适用于
-	// 当前项目
-	ruleEngineLang string
+	// 规则引擎的注释、字符串和循环作用域过滤器都依赖具体语言的语法，每种语言各需一个实例。
+	// 按语言分别缓存可以避免多模块扫描或并发多语言扫描时反复重建规则引擎
+	ruleMu      sync.RWMutex
+	ruleEngines map[string]*rule.Engine
 
 	// progress 和 stage 按分析 ID 记录进度与当前步骤，供界面在长时间扫描中轮询，
 	// 避免反复读数据库
@@ -56,63 +55,67 @@ type Engine struct {
 // New 构建分析引擎
 func New(data store.Data, cfg *config.Config, log *slog.Logger, registry *analyzer.Registry) *Engine {
 	return &Engine{
-		Data:     data,
-		Cfg:      cfg,
-		Log:      log,
-		Registry: registry,
-		progress: map[string]int{},
-		stage:    map[string]string{},
-		Events:   NewEventHub(),
+		Data:        data,
+		Cfg:         cfg,
+		Log:         log,
+		Registry:    registry,
+		ruleEngines: map[string]*rule.Engine{},
+		progress:    map[string]int{},
+		stage:       map[string]string{},
+		Events:      NewEventHub(),
 	}
 }
 
-// ReloadRules 从数据库重建规则引擎。启动时调用，规则增删改或启停后也要调用
+// ReloadRules 从数据库清空并重建规则引擎。启动时调用，规则增删改或启停后也要调用
 //
-// 重建的是 Go 语法的引擎，扫描其他语言时会按需切换，见 ruleEngineForLanguage
+// 预热 Go 语法的引擎，其余语言在首次扫描到时按需编译并缓存，见 ruleEngineForLanguage
 func (e *Engine) ReloadRules() error {
+	e.ruleMu.Lock()
+	e.ruleEngines = map[string]*rule.Engine{}
+	e.ruleMu.Unlock()
 	return e.reloadRulesForLanguage(model.LanguageGo)
 }
 
-// reloadRulesForLanguage 用某语言的语法编译已启用的规则
+// reloadRulesForLanguage 用某语言的语法编译已启用的规则并写入语言缓存
 func (e *Engine) reloadRulesForLanguage(language string) error {
 	rules, err := e.Data.Rules().ListEnabled()
 	if err != nil {
 		return fmt.Errorf("load rules: %w", err)
 	}
 
-	engine := rule.New(rules,
+	compiled := rule.New(rules,
 		rule.WithMinSeverity(model.SeverityInfo),
 		rule.WithLanguage(language),
 	)
-	for _, skipped := range engine.Skipped() {
+	for _, skipped := range compiled.Skipped() {
 		e.Log.Warn("rule skipped: invalid pattern", "err", skipped)
 	}
 
 	e.ruleMu.Lock()
-	e.ruleEngine = engine
-	e.ruleEngineLang = language
+	if e.ruleEngines == nil {
+		e.ruleEngines = map[string]*rule.Engine{}
+	}
+	e.ruleEngines[language] = compiled
 	e.ruleMu.Unlock()
 
-	e.Log.Info("rule engine reloaded", "rules", engine.Len(), "language", language)
+	e.Log.Info("rule engine reloaded", "rules", compiled.Len(), "language", language)
 	return nil
 }
 
-// ruleEngineForLanguage 返回适配该语言的规则引擎，缓存与语言一致时直接复用
+// ruleEngineForLanguage 返回适配该语言的规则引擎，缓存命中时直接复用
 //
 // 过滤器依赖具体语法，在 Python 项目上沿用 Go 编译的引擎会出错：Python 没有花括号，
 // 循环嵌套永远不收敛，第一个 for 之后的每一行都会被判为循环体内
-//
-// 编译期间持写锁，一次分析不会中途更换语法。只有语言与缓存不同才会重新编译
 func (e *Engine) ruleEngineForLanguage(language string) (*rule.Engine, error) {
 	if language == "" {
 		language = model.LanguageGo
 	}
 
 	e.ruleMu.RLock()
-	cached, cachedLang := e.ruleEngine, e.ruleEngineLang
+	cached := e.ruleEngines[language]
 	e.ruleMu.RUnlock()
 
-	if cached != nil && cachedLang == language {
+	if cached != nil {
 		return cached, nil
 	}
 
@@ -122,7 +125,7 @@ func (e *Engine) ruleEngineForLanguage(language string) (*rule.Engine, error) {
 
 	e.ruleMu.RLock()
 	defer e.ruleMu.RUnlock()
-	return e.ruleEngine, nil
+	return e.ruleEngines[language], nil
 }
 
 // ruleAdapter 把 rule.Engine 适配成分析器的 RuleEvaluator，分析器包因此不必
@@ -251,9 +254,14 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		return runErr
 	}
 
-	// 整次运行只取一次配置快照，中途用户在系统页改设置时，
-	// 这次扫描仍用开头那份，执行与打分不会出现两套口径
+	// 整次运行只取一次配置与门禁快照，中途用户修改系统设置或项目设置时，
+	// 本次扫描仍沿用启动时的口径，修改统一在下次扫描生效
 	scan := e.Cfg.ScanSnapshot()
+	gate, err := e.gateFor(project.ID)
+	if err != nil {
+		log.Warn("could not load quality gate, using defaults", "err", err)
+		gate = quality.DefaultGate()
+	}
 
 	// 整次运行的预算，卡住的外部工具不能长期占用 worker
 	runCtx, cancel := context.WithTimeout(ctx, scan.Timeout)
@@ -267,56 +275,23 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	analysis.Path = projectPath
 
 	e.setProgress(analysisID, project.ID, 10, "indexing files")
-	fileSet, err := analyzer.NewFileSetWithIgnores(projectPath, project.IgnorePaths)
+	rootFileSet, err := analyzer.NewFileSetWithIgnores(projectPath, project.IgnorePaths)
 	if err != nil {
 		return finish(analysis, fmt.Errorf("index project files: %w", err))
 	}
-	log.Info("project indexed", "files", len(fileSet.All()))
+	log.Info("project indexed", "files", len(rootFileSet.All()))
 
 	runner := analyzer.NewExecRunner(e.Log, scan.PerToolTimeout)
+	modules := project.EffectiveModules()
 
-	// 规则引擎必须适配本项目的语言，否则文档字符串里的匹配和循环作用域都会算错
-	engine, err := e.ruleEngineForLanguage(project.Language)
-	if err != nil {
-		return finish(analysis, err)
-	}
-
-	actx := &analyzer.Context{
-		Context:         runCtx,
-		ProjectPath:     projectPath,
-		ProjectName:     project.Name,
-		ProjectKind:     project.Kind,
-		ProjectLanguage: project.Language,
-		Root:            e.Cfg.Workspace.Root,
-		Log:             log,
-		ToolTimeout:     scan.PerToolTimeout,
-		Runner:          runner,
-		Files:           fileSet,
-		Offline:         scan.Offline,
-		IgnoreTests:     project.IgnoreTests,
-		Options: func(analyzerName, key string) (string, bool) {
-			opts, ok := scan.AnalyzerOptions[analyzerName]
-			if !ok {
-				return "", false
-			}
-			value, ok := opts[key]
-			return value, ok
-		},
-	}
-	if engine != nil {
-		actx.Rules = ruleAdapter{inner: engine}
-	}
-
-	analyzers, excluded, err := e.resolveAnalyzers(scan, analysis, project.Language, project.Kind)
+	applicableNames, excluded, err := e.resolveModulesAnalyzers(scan, analysis, modules)
 	if err != nil {
 		// 记下为什么什么都没跑。只返回错误会把分析标为失败却丢掉细节，而没有原因的
-		// 失败与崩溃无法区分。读者需要知道分析器存在，只是都不适用于这门语言
-		if skipped := e.Registry.SkippedForProject(project.Language, project.Kind); len(skipped) > 0 {
+		// 失败与崩溃无法区分。读者需要知道分析器存在，只是都不适用于当前项目的语言
+		if skipped := e.skippedForModules(modules); len(skipped) > 0 {
 			analysis.Incomplete = true
 			analysis.NoAnalyzerRan = true
 			analysis.SkippedAnalyzers = skipped
-			// 原因与名字一一对应，界面上每个分析器都能看到自己的说明。
-			// 只写一条会让其余的名字没有原因可显示
 			reasons := make([]string, len(skipped))
 			for i, name := range skipped {
 				reasons[i] = name + ": " + err.Error()
@@ -326,7 +301,17 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		return finish(analysis, err)
 	}
 
-	results, metrics := e.runAnalyzers(actx, scan, analyzers, analysisID, project.ID)
+	tasks, multiModule, err := e.buildAnalyzerTasks(
+		runCtx, project, projectPath, rootFileSet, runner, scan, modules, applicableNames, log,
+	)
+	if err != nil {
+		return finish(analysis, err)
+	}
+
+	allLangs := uniqueModuleLanguages(modules)
+	results, metrics, timings, droppedTests := e.runTasks(
+		runCtx, projectPath, scan, tasks, multiModule, project.IgnoreTests, allLangs, analysisID, project.ID,
+	)
 
 	// 取消或超时后不再往下走。分析器把 ctx 错误记在自己身上，但那只是
 	// 「这个分析器失败了」，整次运行还得自己认领，否则取消会被记成成功
@@ -341,16 +326,12 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	e.setProgress(analysisID, project.ID, 80, "saving results")
 	merged := analyzer.Aggregate(results)
 	beforeIgnored := len(merged)
-	merged = analyzer.FilterOutIgnoredIssues(fileSet, merged)
+	merged = analyzer.FilterOutIgnoredIssues(rootFileSet, merged)
 	if dropped := beforeIgnored - len(merged); dropped > 0 {
 		log.Info("filtered issues in ignored paths", "dropped", dropped)
 	}
-	if project.IgnoreTests {
-		before := len(merged)
-		merged = analyzer.FilterOutTestIssues(project.Language, merged)
-		if dropped := before - len(merged); dropped > 0 {
-			log.Info("filtered issues in test files", "dropped", dropped)
-		}
+	if droppedTests > 0 {
+		log.Info("filtered issues in test files", "dropped", droppedTests)
 	}
 
 	// 落库前对照项目历史标记新增与既有
@@ -391,14 +372,10 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	}
 	scoreResult := quality.Score(scoreInput, quality.DefaultWeights(), quality.DefaultThresholds())
 
-	gate, err := e.gateFor(project.ID)
-	if err != nil {
-		log.Warn("could not load quality gate, using defaults", "err", err)
-		gate = quality.DefaultGate()
-	}
 	gateResult := quality.Evaluate(gate, scoreResult, scoreInput)
 
 	analysis.Metrics = metrics
+	analysis.AnalyzerTimings = timings
 	analysis.Score = scoreResult.Score
 	analysis.GateStatus = gateResult.Status
 	analysis.GateReason = gateResult.Reason
@@ -407,7 +384,7 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	analysis.ErrorIssues = countSeverity(records, model.SeverityError)
 	analysis.WarningIssues = countSeverity(records, model.SeverityWarning)
 	analysis.InfoIssues = countSeverity(records, model.SeverityInfo)
-	analysis.Analyzers = analyzerNames(analyzers)
+	analysis.Analyzers = applicableNames
 
 	// 运行本身成功时，Error 字段兼作诊断通道，记录被跳过的分析器
 	if diag := summarizeDiagnostics(results); diag != "" {
@@ -523,11 +500,176 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		"gate", gateResult.Status,
 		"incomplete", analysis.Incomplete,
 		"skipped", len(skipped),
+		"modules", len(modules),
 		"duration", time.Since(started).Round(time.Millisecond),
 		"truncated", truncated,
 	)
 
 	return finish(analysis, nil)
+}
+
+// buildAnalyzerTasks 按单模块或多模块布局构造本次扫描的全部执行单元
+func (e *Engine) buildAnalyzerTasks(
+	runCtx context.Context,
+	project *model.Project,
+	projectPath string,
+	rootFileSet *analyzer.FileSet,
+	runner analyzer.Runner,
+	scan config.ScanConfig,
+	modules []model.ProjectModule,
+	applicableNames []string,
+	log *slog.Logger,
+) ([]analyzerTask, bool, error) {
+	optionsFn := func(analyzerName, key string) (string, bool) {
+		opts, ok := scan.AnalyzerOptions[analyzerName]
+		if !ok {
+			return "", false
+		}
+		value, ok := opts[key]
+		return value, ok
+	}
+
+	// 单模块且指向根目录时沿用极简路径，零额外目录遍历
+	if len(modules) == 1 && (modules[0].Path == "" || modules[0].Path == ".") {
+		mod := modules[0]
+		ruleEng, err := e.ruleEngineForLanguage(mod.Language)
+		if err != nil {
+			return nil, false, err
+		}
+		actx := &analyzer.Context{
+			Context:         runCtx,
+			ProjectPath:     projectPath,
+			ProjectName:     project.Name,
+			ProjectKind:     mod.Kind,
+			ProjectLanguage: mod.Language,
+			Root:            e.Cfg.Workspace.Root,
+			Log:             log,
+			ToolTimeout:     scan.PerToolTimeout,
+			Runner:          runner,
+			Files:           rootFileSet,
+			Offline:         scan.Offline,
+			IgnoreTests:     project.IgnoreTests,
+			Options:         optionsFn,
+		}
+		if ruleEng != nil {
+			actx.Rules = ruleAdapter{inner: ruleEng}
+		}
+
+		instances, err := e.Registry.New(applicableNames)
+		if err != nil {
+			return nil, false, fmt.Errorf("resolve analyzers: %w", err)
+		}
+		tasks := make([]analyzerTask, 0, len(instances))
+		for _, a := range instances {
+			tasks = append(tasks, analyzerTask{
+				analyzer: a,
+				actx:     actx,
+				modPath:  ".",
+				modLang:  mod.Language,
+			})
+		}
+		return tasks, false, nil
+	}
+
+	// 多模块或单子目录模块：跨语言基础设施分析器在仓库根跑一次，各语言分析器、custom 与 metrics 按模块跑
+	rootActx := &analyzer.Context{
+		Context:         runCtx,
+		ProjectPath:     projectPath,
+		ProjectName:     project.Name,
+		ProjectKind:     project.Kind,
+		ProjectLanguage: project.Language,
+		Root:            e.Cfg.Workspace.Root,
+		Log:             log,
+		ToolTimeout:     scan.PerToolTimeout,
+		Runner:          runner,
+		Files:           rootFileSet,
+		Offline:         scan.Offline,
+		IgnoreTests:     project.IgnoreTests,
+		Options:         optionsFn,
+	}
+
+	var tasks []analyzerTask
+	rootHandled := make(map[string]bool)
+
+	probes, err := e.Registry.New(applicableNames)
+	if err != nil {
+		return nil, true, fmt.Errorf("resolve analyzers: %w", err)
+	}
+	for _, a := range probes {
+		if isRootScopedAnalyzer(a) {
+			rootHandled[a.Name()] = true
+			tasks = append(tasks, analyzerTask{
+				analyzer: a,
+				actx:     rootActx,
+				modPath:  ".",
+				isRoot:   true,
+			})
+		}
+	}
+
+	for _, mod := range modules {
+		modAbs := projectPath
+		if mod.Path != "" && mod.Path != "." {
+			modAbs = filepath.Join(projectPath, filepath.FromSlash(mod.Path))
+		}
+		excludes := excludeSubdirsFor(mod.Path, modules)
+		var modFiles *analyzer.FileSet
+		if (mod.Path == "" || mod.Path == ".") && len(excludes) == 0 {
+			modFiles = rootFileSet
+		} else {
+			modFiles, err = analyzer.NewSubFileSet(projectPath, mod.Path, project.IgnorePaths, excludes)
+			if err != nil {
+				return nil, true, fmt.Errorf("index module %q: %w", mod.Path, err)
+			}
+		}
+
+		ruleEng, err := e.ruleEngineForLanguage(mod.Language)
+		if err != nil {
+			return nil, true, err
+		}
+
+		modLog := log.With("module", mod.Path, "language", mod.Language)
+		modActx := &analyzer.Context{
+			Context:         runCtx,
+			ProjectPath:     modAbs,
+			ProjectName:     project.Name,
+			ProjectKind:     mod.Kind,
+			ProjectLanguage: mod.Language,
+			Root:            e.Cfg.Workspace.Root,
+			Log:             modLog,
+			ToolTimeout:     scan.PerToolTimeout,
+			Runner:          runner,
+			Files:           modFiles,
+			Offline:         scan.Offline,
+			IgnoreTests:     project.IgnoreTests,
+			Options:         optionsFn,
+		}
+		if ruleEng != nil {
+			modActx.Rules = ruleAdapter{inner: ruleEng}
+		}
+
+		for _, name := range applicableNames {
+			if rootHandled[name] {
+				continue
+			}
+			// 每个模块必须拿到全新实例（例如 MetricsAnalyzer 内部持有单次运行快照）
+			inst, err := e.Registry.New([]string{name})
+			if err != nil || len(inst) == 0 {
+				continue
+			}
+			if !analyzer.AppliesToProject(inst[0], mod.Language, mod.Kind) {
+				continue
+			}
+			tasks = append(tasks, analyzerTask{
+				analyzer: inst[0],
+				actx:     modActx,
+				modPath:  mod.Path,
+				modLang:  mod.Language,
+			})
+		}
+	}
+
+	return tasks, len(modules) > 1, nil
 }
 
 // failureDetail 返回给用户看的失败说明
@@ -542,56 +684,101 @@ func failureDetail(err error) string {
 	return err.Error()
 }
 
-// runAnalyzers 按配置的并发度并行执行分析器，返回各自的结果和指标快照
+// runTasks 按预估耗时降序（LPT）和配置的并发度并行执行分析器任务，
+// 返回规整后的结果、聚合指标、各分析器耗时明细和过滤掉的测试问题数
 //
-// 指标分析器通过访问器暴露输出而不是产出问题，所以在它跑完的那次调用里顺手取走
-func (e *Engine) runAnalyzers(actx *analyzer.Context, scan config.ScanConfig, analyzers []analyzer.Analyzer, analysisID, projectID string) ([]analyzer.AnalysisResult, model.Metrics) {
+// 指标分析器通过访问器暴露输出而不是产出问题，所以在它跑完的那次调用里顺手取走并重映射路径
+func (e *Engine) runTasks(
+	runCtx context.Context,
+	repoRoot string,
+	scan config.ScanConfig,
+	tasks []analyzerTask,
+	multiModule bool,
+	ignoreTests bool,
+	allLangs []string,
+	analysisID, projectID string,
+) ([]analyzer.AnalysisResult, model.Metrics, model.AnalyzerTimings, int) {
+	if len(tasks) == 0 {
+		return nil, model.Metrics{}, nil, 0
+	}
 	concurrency := max(scan.Concurrency, 1)
 
 	sem := make(chan struct{}, concurrency)
-	results := make([]analyzer.AnalysisResult, len(analyzers))
-	rawMetrics := make([]analyzer.MetricsSnapshot, len(analyzers))
+	rawResults := make([]taskResult, len(tasks))
+	rawMetrics := make([]analyzer.MetricsSnapshot, len(tasks))
+	rawTimings := make([]model.AnalyzerTiming, len(tasks))
 
 	var wg sync.WaitGroup
 	var done int
 	var mu sync.Mutex
+	var droppedTests atomic.Int64
 
-	// advance 记录一个分析器已经结束，跑完、跳过、取消都算
-	// 进度按已结束数推进
-	advance := func(name string) {
+	// advance 记录一个任务已经结束，跑完、跳过、取消都算；进度按已结束数推进
+	advance := func(label string) {
 		mu.Lock()
 		done++
-		percent := 10 + int(float64(done)/float64(len(analyzers))*65)
+		percent := 10 + int(float64(done)/float64(len(tasks))*65)
 		mu.Unlock()
-		e.setProgress(analysisID, projectID, percent, name)
+		e.setProgress(analysisID, projectID, percent, label)
 	}
 
-	for i, a := range analyzers {
-		wg.Add(1)
-		go func(idx int, an analyzer.Analyzer) {
-			defer wg.Done()
+	// 在主循环按 LPT 顺序先占信号量再起协程，确保最慢的分析器第一时间开跑
+	for _, idx := range scheduleOrder(tasks) {
+		task := tasks[idx]
+		stageName := task.analyzer.Name()
+		if multiModule && task.modPath != "" && task.modPath != "." {
+			stageName = task.analyzer.Name() + " (" + task.modPath + ")"
+		}
 
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-actx.Done():
-				results[idx] = analyzer.AnalysisResult{
-					Analyzer: an.Name(),
-					Err:      actx.Err(),
-				}
-				advance(an.Name())
-				return
+		select {
+		case sem <- struct{}{}:
+		case <-runCtx.Done():
+			rawResults[idx] = taskResult{
+				modPath: task.modPath,
+				result: analyzer.AnalysisResult{
+					Analyzer: task.analyzer.Name(),
+					Err:      runCtx.Err(),
+				},
 			}
+			advance(stageName)
+			continue
+		}
+
+		wg.Add(1)
+		go func(idx int, t analyzerTask, stageName string) {
+			defer wg.Done()
+			defer func() { <-sem }()
 
 			start := time.Now()
-			issues, err := analyzer.Invoke(an, actx)
+			issues, err := analyzer.Invoke(t.analyzer, t.actx)
 			elapsed := time.Since(start)
 
-			result := analyzer.AnalysisResult{Analyzer: an.Name(), Issues: issues, Err: err}
+			if t.modPath != "" && t.modPath != "." {
+				issues = rebaseIssues(repoRoot, t.modPath, issues)
+			}
+			if ignoreTests && len(issues) > 0 {
+				before := len(issues)
+				if t.modLang != "" {
+					issues = analyzer.FilterOutTestIssues(t.modLang, issues)
+				} else {
+					for _, lang := range allLangs {
+						issues = analyzer.FilterOutTestIssues(lang, issues)
+					}
+				}
+				if d := before - len(issues); d > 0 {
+					droppedTests.Add(int64(d))
+				}
+			}
+
+			result := analyzer.AnalysisResult{Analyzer: t.analyzer.Name(), Issues: issues, Err: err}
 
 			// 指标分析器通过访问器发布快照，不是通过问题列表
-			if reporter, ok := an.(analyzer.ResultReporter); ok && err == nil {
-				rawMetrics[idx] = reporter.Metrics()
+			if reporter, ok := t.analyzer.(analyzer.ResultReporter); ok && err == nil {
+				snap := reporter.Metrics()
+				if t.modPath != "" && t.modPath != "." {
+					snap = rebaseMetricsSnapshot(repoRoot, t.modPath, snap)
+				}
+				rawMetrics[idx] = snap
 			}
 
 			// 工具缺失记为跳过，不计为失败，扫描其余部分仍然有效
@@ -599,7 +786,7 @@ func (e *Engine) runAnalyzers(actx *analyzer.Context, scan config.ScanConfig, an
 				result.Err = nil
 				result.Skipped = true
 				result.SkipReason = err.Error()
-				if d, ok := an.(analyzer.Describable); ok {
+				if d, ok := t.analyzer.(analyzer.Describable); ok {
 					result.SkippedTools = d.Requires()
 				}
 			}
@@ -612,40 +799,39 @@ func (e *Engine) runAnalyzers(actx *analyzer.Context, scan config.ScanConfig, an
 				result.SkipReason = err.Error()
 			}
 
-			results[idx] = result
+			status := "ok"
+			if result.Err != nil {
+				status = "failed"
+			} else if result.Skipped {
+				status = "skipped"
+			}
+			modLabel := ""
+			if multiModule && !t.isRoot && t.modPath != "" {
+				modLabel = t.modPath
+			}
+			rawTimings[idx] = model.AnalyzerTiming{
+				Analyzer:   t.analyzer.Name(),
+				Module:     modLabel,
+				DurationMS: elapsed.Milliseconds(),
+				Issues:     len(issues),
+				Status:     status,
+			}
 
-			advance(an.Name())
+			rawResults[idx] = taskResult{modPath: t.modPath, result: result}
+			advance(stageName)
 
-			actx.Log.Info("analyzer finished",
-				"analyzer", an.Name(),
+			t.actx.Log.Info("analyzer finished",
+				"analyzer", t.analyzer.Name(),
 				"issues", len(issues),
 				"skipped", result.Skipped,
 				"duration", elapsed.Round(time.Millisecond),
 				"err", err,
 			)
-		}(i, a)
+		}(idx, task, stageName)
 	}
 	wg.Wait()
 
-	return results, mergeMetrics(rawMetrics)
-}
-
-// mergeMetrics 取最丰富的那个快照。今天只有指标分析器会上报，但做合并能让引擎
-// 在日后别的分析器也具备指标上报时依然正确
-func mergeMetrics(snapshots []analyzer.MetricsSnapshot) model.Metrics {
-	var best *analyzer.MetricsSnapshot
-	for i := range snapshots {
-		if snapshots[i].Files == 0 && snapshots[i].Lines == 0 {
-			continue
-		}
-		if best == nil || snapshots[i].Files > best.Files {
-			best = &snapshots[i]
-		}
-	}
-	if best == nil {
-		return model.Metrics{}
-	}
-	return toModelMetrics(*best)
+	return collapseTaskResults(rawResults, multiModule), combineMetrics(rawMetrics), buildAnalyzerTimings(rawTimings), int(droppedTests.Load())
 }
 
 // toModelMetrics 把分析器的快照映射到持久化类型
@@ -733,36 +919,45 @@ func (e *Engine) prepareSources(ctx context.Context, project *model.Project, log
 	return dest, nil
 }
 
-// resolveAnalyzers 实例化分析上指定的分析器，只保留适用于该项目语言与框架的
-//
-// 显式指定的列表同样要过滤，在 Rust 项目上固定 gofmt 或在纯 Go 项目上固定 wails 不应让它运行
-//
-// 第二个返回值是因语言或框架不符被丢弃的名字及原因。它们不会进入 results，跳过统计因此
-// 看不到，若不带出去，被请求却被丢弃的分析器与从未被请求的无法区分
-func (e *Engine) resolveAnalyzers(scan config.ScanConfig, analysis *model.Analysis, lang, kind string) ([]analyzer.Analyzer, []analyzer.AnalysisResult, error) {
+// resolveModulesAnalyzers 解析出适用于项目任一模块的分析器名列表及因语种/框架不符被排除的项
+func (e *Engine) resolveModulesAnalyzers(scan config.ScanConfig, analysis *model.Analysis, modules []model.ProjectModule) ([]string, []analyzer.AnalysisResult, error) {
 	names := []string(analysis.Analyzers)
 	if len(names) == 0 {
 		names = scan.EnabledAnalyzers
 	}
-	analyzers, err := e.Registry.NewForProject(names, lang, kind)
+	all, err := e.Registry.New(names)
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve analyzers: %w", err)
 	}
 
-	// 记录哪些请求的名字活了下来，以便给被丢掉的那些命名
-	kept := make(map[string]bool, len(analyzers))
-	for _, a := range analyzers {
-		kept[a.Name()] = true
+	kept := make(map[string]bool, len(all))
+	applicable := make([]string, 0, len(all))
+	for _, a := range all {
+		if analyzer.AppliesToModules(a, modules) {
+			if !kept[a.Name()] {
+				kept[a.Name()] = true
+				applicable = append(applicable, a.Name())
+			}
+		}
 	}
+
+	langs := uniqueModuleLanguages(modules)
 	var excluded []analyzer.AnalysisResult
 	for _, name := range names {
 		if kept[name] {
 			continue
 		}
-		// 未知名字上面已由 NewForProject 报错，剩下的是因语言或框架不符被丢弃的
-		reason := fmt.Sprintf("does not apply to %s projects", lang)
+		reason := fmt.Sprintf("does not apply to %s projects", strings.Join(langs, "/"))
 		if inst, instErr := e.Registry.New([]string{name}); instErr == nil && len(inst) == 1 {
-			if analyzer.AppliesToLanguage(inst[0], lang) && !analyzer.AppliesToKind(inst[0], kind) {
+			// 语言匹配但框架不匹配时给出更精准的提示
+			langMatched := false
+			for _, m := range modules {
+				if analyzer.AppliesToLanguage(inst[0], m.Language) {
+					langMatched = true
+					break
+				}
+			}
+			if langMatched && len(analyzer.AnalyzerKinds(inst[0])) > 0 {
 				reason = fmt.Sprintf("only applies to %s projects", strings.Join(analyzer.AnalyzerKinds(inst[0]), "/"))
 			}
 		}
@@ -773,15 +968,33 @@ func (e *Engine) resolveAnalyzers(scan config.ScanConfig, analysis *model.Analys
 		})
 	}
 
-	if len(analyzers) == 0 {
-		// 区分「一个都没选」与「全被语言或框架过滤掉」，调用方据此报不完整而不是干净
-		skipped := e.Registry.SkippedForProject(lang, kind)
+	if len(applicable) == 0 {
+		skipped := e.skippedForModules(modules)
 		if len(skipped) > 0 {
-			return nil, nil, fmt.Errorf("no analyzers apply to language %q (registered: %v)", lang, skipped)
+			return nil, nil, fmt.Errorf("no analyzers apply to language %q (registered: %v)", strings.Join(langs, ","), skipped)
 		}
 		return nil, nil, fmt.Errorf("no analyzers selected")
 	}
-	return analyzers, excluded, nil
+	return applicable, excluded, nil
+}
+
+// skippedForModules 返回对项目所有模块均不适用的已注册分析器名
+func (e *Engine) skippedForModules(modules []model.ProjectModule) []string {
+	if len(modules) == 1 {
+		return e.Registry.SkippedForProject(modules[0].Language, modules[0].Kind)
+	}
+	var out []string
+	for _, name := range e.Registry.Names() {
+		inst, err := e.Registry.New([]string{name})
+		if err != nil || len(inst) == 0 {
+			continue
+		}
+		if !analyzer.AppliesToModules(inst[0], modules) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // toRecord 把分析器的问题转成可持久化的 model.Issue
@@ -826,8 +1039,6 @@ func (e *Engine) toRecord(issue analyzer.Issue, analysis *model.Analysis, projec
 	return record.Normalized()
 }
 
-// collectMetrics 已并入 runAnalyzers，见 mergeMetrics
-
 func (e *Engine) gateFor(projectID string) (quality.Gate, error) {
 	gate, err := e.Data.QualityGates().Get(projectID)
 	if err != nil {
@@ -854,18 +1065,29 @@ func (e *Engine) gateFor(projectID string) (quality.Gate, error) {
 	}, nil
 }
 
-// summarizeDiagnostics 为界面描述被跳过的分析器
+// summarizeDiagnostics 为界面与报告生成跳过分析器的单行摘要
 func summarizeDiagnostics(results []analyzer.AnalysisResult) string {
-	var skipped []string
+	var missingTool, other []string
 	for _, r := range results {
-		if r.Skipped {
-			skipped = append(skipped, r.Analyzer)
+		if !r.Skipped {
+			continue
+		}
+		if len(r.SkippedTools) > 0 {
+			missingTool = append(missingTool, r.Analyzer)
+		} else {
+			other = append(other, r.Analyzer)
 		}
 	}
-	if len(skipped) == 0 {
+	switch {
+	case len(missingTool) > 0 && len(other) > 0:
+		return "skipped analyzers (tool not installed: " + strings.Join(missingTool, ", ") + "; other: " + strings.Join(other, ", ") + ")"
+	case len(missingTool) > 0:
+		return "skipped analyzers (tool not installed): " + strings.Join(missingTool, ", ")
+	case len(other) > 0:
+		return "skipped analyzers: " + strings.Join(other, ", ")
+	default:
 		return ""
 	}
-	return "skipped analyzers (tool not installed): " + strings.Join(skipped, ", ")
 }
 
 func countSeverity(issues []model.Issue, sev model.Severity) int {
@@ -876,14 +1098,6 @@ func countSeverity(issues []model.Issue, sev model.Severity) int {
 		}
 	}
 	return n
-}
-
-func analyzerNames(analyzers []analyzer.Analyzer) []string {
-	out := make([]string, 0, len(analyzers))
-	for _, a := range analyzers {
-		out = append(out, a.Name())
-	}
-	return out
 }
 
 // findsProblems 报告某分析器能否找出缺陷

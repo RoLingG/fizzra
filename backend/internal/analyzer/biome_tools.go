@@ -72,7 +72,7 @@ func (a *BiomeAnalyzer) AvailableIn(projectPath string, runner Runner) bool {
 	return analyzerAvailableIn(projectPath, runner, "biome")
 }
 
-// biomeReport 对应 `biome check --reporter=json` 的输出
+// biomeReport 对应 `biome lint --reporter=json` 的输出
 //
 // JSON 报告器文档上标为实验性，它输出里有两件事必须处理
 //
@@ -125,17 +125,12 @@ func (a *BiomeAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		return nil, err
 	}
 
-	// check 会同时跑 linter 和 formatter，而 formatter 给每个需要重排的文件报一条
-	// 没有位置、没有可操作内容的 `"category":"format"` 诊断，会把真正的缺陷淹没
-	// 格式不在本工具关心的范围内，所以在命令里直接关掉，而不是事后过滤
+	// 直接调用 lint 子命令：只运行 linter，不触发 formatter 与 assist，
+	// 同时兼容 Biome 1.x 与 2.x（2.x 在 check 中移除了 --assists-enabled 参数）
 	args := append([]string{}, invocation.args...)
 	args = append(args,
-		"check",
+		"lint",
 		"--reporter=json",
-		"--formatter-enabled=false",
-		// assist 动作是给编辑器用的小便利（排序导入、应用安全修复），也不算
-		// 发现
-		"--assists-enabled=false",
 		".",
 	)
 

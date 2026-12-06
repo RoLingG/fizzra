@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -490,6 +491,80 @@ func ReadinessInProject(registry *Registry, avail *Availability, lang, kind, pro
 			out[i].InstallHint = analyzerInstallHint(an)
 		}
 	}
+	return out
+}
+
+// AppliesToModules 报告分析器是否适用于任一已配置的模块
+func AppliesToModules(a Analyzer, modules []model.ProjectModule) bool {
+	if len(modules) == 0 {
+		return true
+	}
+	for _, m := range modules {
+		if AppliesToProject(a, m.Language, m.Kind) {
+			return true
+		}
+	}
+	return false
+}
+
+// NewForModules 实例化指定的分析器中适用于任一模块的那些
+//
+// 未知名称即使会被过滤掉也仍然报错，避免配置里的拼写错误被模块筛选吞掉
+func (r *Registry) NewForModules(names []string, modules []model.ProjectModule) ([]Analyzer, error) {
+	all, err := r.New(names)
+	if err != nil {
+		return all, err
+	}
+	out := make([]Analyzer, 0, len(all))
+	for _, a := range all {
+		if AppliesToModules(a, modules) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+// ReadinessInModules 返回多模块项目中所有适用分析器的合并就绪状态
+//
+// 每个模块在自身子目录下判定 ProjectScoped 工具（如 frontend/node_modules/.bin/tsc），
+// 同一分析器在多个模块中出现时，只要任一模块具备运行条件即记为就绪
+func ReadinessInModules(registry *Registry, avail *Availability, repoRoot string, modules []model.ProjectModule) []AnalyzerReadiness {
+	if len(modules) == 0 {
+		return ReadinessInProject(registry, avail, model.LanguageGo, "", repoRoot)
+	}
+	if len(modules) == 1 && (modules[0].Path == "" || modules[0].Path == ".") {
+		return ReadinessInProject(registry, avail, modules[0].Language, modules[0].Kind, repoRoot)
+	}
+
+	byName := make(map[string]AnalyzerReadiness)
+	for _, mod := range modules {
+		modDir := repoRoot
+		if repoRoot != "" && mod.Path != "" && mod.Path != "." {
+			modDir = filepath.Join(repoRoot, filepath.FromSlash(mod.Path))
+		}
+		for _, item := range ReadinessInProject(registry, avail, mod.Language, mod.Kind, modDir) {
+			existing, seen := byName[item.Name]
+			if !seen {
+				byName[item.Name] = item
+				continue
+			}
+			// 任一模块可用即覆盖先前的不可用状态，避免跨语言分析器或同语言多模块误报缺失
+			if readinessSortRank(item) < readinessSortRank(existing) {
+				byName[item.Name] = item
+			}
+		}
+	}
+
+	out := make([]AnalyzerReadiness, 0, len(byName))
+	for _, item := range byName {
+		out = append(out, item)
+	}
+	slices.SortStableFunc(out, func(a, b AnalyzerReadiness) int {
+		return cmp.Or(
+			cmp.Compare(readinessSortRank(a), readinessSortRank(b)),
+			cmp.Compare(a.Name, b.Name),
+		)
+	})
 	return out
 }
 

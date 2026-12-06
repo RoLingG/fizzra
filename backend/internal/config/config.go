@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -294,7 +295,7 @@ func Default() *Config {
 			Root: filepath.Join(root, "workspace"),
 		},
 		Scan: ScanConfig{
-			Concurrency:    2,
+			Concurrency:    defaultScanConcurrency(),
 			Timeout:        10 * time.Minute,
 			PerToolTimeout: 3 * time.Minute,
 			AutoInstall:    false,
@@ -309,6 +310,19 @@ func Default() *Config {
 		},
 		Source: "defaults",
 	}
+}
+
+// defaultScanConcurrency 按宿主 CPU 核数给出默认分析器并发度（限制在 4..6）
+// 多模块全栈扫描通常包含 15~20 个分析器，过低会导致严重串行排队，过高则会争抢内存与编译缓存
+func defaultScanConcurrency() int {
+	n := runtime.NumCPU() / 2
+	if n < 4 {
+		return 4
+	}
+	if n > 6 {
+		return 6
+	}
+	return n
 }
 
 // Load 从所给路径读取配置。路径为空时走标准搜索顺序。文件缺失不算错误，除非是

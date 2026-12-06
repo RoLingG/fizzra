@@ -130,6 +130,92 @@ func (m *MultiString) UnmarshalYAML(unmarshal func(any) error) error {
 }
 
 // ---------------------------------------------------------------------------
+// ProjectModules
+// ---------------------------------------------------------------------------
+
+// ProjectModules 以 JSON 数组持久化的项目子模块切片
+type ProjectModules []ProjectModule
+
+func (m ProjectModules) Value() (driver.Value, error) {
+	if len(m) == 0 {
+		return "[]", nil
+	}
+	b, err := json.Marshal([]ProjectModule(m))
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
+func (m *ProjectModules) Scan(src any) error {
+	raw, err := bytesFrom(src)
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		*m = nil
+		return nil
+	}
+	var out []ProjectModule
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return fmt.Errorf("project modules column holds malformed JSON: %w", err)
+	}
+	if len(out) == 0 {
+		*m = nil
+		return nil
+	}
+	*m = out
+	return nil
+}
+
+func (*ProjectModules) GormDataType() string { return "text" }
+
+func (*ProjectModules) GormDBDataType(*gorm.DB, *schema.Field) string { return "text" }
+
+// ---------------------------------------------------------------------------
+// AnalyzerTimings
+// ---------------------------------------------------------------------------
+
+// AnalyzerTimings 以 JSON 数组持久化的各分析器耗时明细
+type AnalyzerTimings []AnalyzerTiming
+
+func (t AnalyzerTimings) Value() (driver.Value, error) {
+	if len(t) == 0 {
+		return "[]", nil
+	}
+	b, err := json.Marshal([]AnalyzerTiming(t))
+	if err != nil {
+		return nil, err
+	}
+	return string(b), nil
+}
+
+func (t *AnalyzerTimings) Scan(src any) error {
+	raw, err := bytesFrom(src)
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		*t = nil
+		return nil
+	}
+	var out []AnalyzerTiming
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return fmt.Errorf("analyzer timings column holds malformed JSON: %w", err)
+	}
+	if len(out) == 0 {
+		*t = nil
+		return nil
+	}
+	*t = out
+	return nil
+}
+
+func (*AnalyzerTimings) GormDataType() string { return "text" }
+
+func (*AnalyzerTimings) GormDBDataType(*gorm.DB, *schema.Field) string { return "text" }
+
+// ---------------------------------------------------------------------------
 // Metrics
 // ---------------------------------------------------------------------------
 

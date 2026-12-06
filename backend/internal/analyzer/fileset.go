@@ -38,10 +38,18 @@ var defaultSkipDirs = map[string]bool{
 type FileSet struct {
 	root  string
 	files []FileInfo
-	// ignores 保存按加载顺序排列的 .gitignore 规则（根目录与嵌套子目录）
+	// parentPrefix 当本 FileSet 对应仓库内的某个子模块目录时，记录相对仓库根的斜杠前缀（如 "frontend"）
+	parentPrefix string
+	// parentIgnores 保存来自仓库根及祖先目录的 .gitignore 规则，按仓库根相对路径求值
+	parentIgnores []ignoreRule
+	// parentCustomIgnores 保存项目级自定义忽略规则（IgnorePaths），按仓库根相对路径求值
+	parentCustomIgnores []ignoreRule
+	// ignores 保存按加载顺序排列的模块内 .gitignore 规则（模块根目录与嵌套子目录）
 	ignores []ignoreRule
-	// customIgnores 保存项目级自定义忽略规则（IgnorePaths），优先级高于 .gitignore
+	// customIgnores 保存直接挂载在本根目录上的自定义忽略规则（单模块根目录模式）
 	customIgnores []ignoreRule
+	// excludedSubdirs 记录父模块应跳过的子模块相对路径，防止同一文件在多模块扫描中被重复计数
+	excludedSubdirs []string
 }
 
 // ignoreRule 表示一条已归一化的忽略规则（支持 gitignore 的常用子集）
@@ -75,9 +83,24 @@ func NewFileSet(root string) (*FileSet, error) {
 
 // NewFileSetWithIgnores 遍历 root 并应用 .gitignore 与项目级自定义忽略规则
 func NewFileSetWithIgnores(root string, extraIgnores []string) (*FileSet, error) {
-	absRoot, err := filepath.Abs(root)
+	return NewSubFileSet(root, ".", extraIgnores, nil)
+}
+
+// NewSubFileSet 为仓库内的指定模块目录构建 FileSet
+//
+// 当 modRel 为 "." 时，遍历 repoRoot 本身，并通过 excludeSubdirs 剔除已声明为独立子模块的子目录；
+// 当 modRel 为子目录（如 "frontend"）时，遍历该子目录并自动继承仓库根及祖先目录的 .gitignore
+// 与项目级 extraIgnores，保证子模块遵守同一套忽略口径
+func NewSubFileSet(repoRoot, modRel string, extraIgnores []string, excludeSubdirs []string) (*FileSet, error) {
+	absRepo, err := filepath.Abs(repoRoot)
 	if err != nil {
 		return nil, err
+	}
+
+	normMod, _ := normalizeRelPath(modRel)
+	absRoot := absRepo
+	if normMod != "" {
+		absRoot = filepath.Join(absRepo, filepath.FromSlash(normMod))
 	}
 	if _, err := os.Stat(absRoot); err != nil {
 		return nil, err
@@ -91,10 +114,24 @@ func NewFileSetWithIgnores(root string, extraIgnores []string) (*FileSet, error)
 		}
 	}
 
+	cleanedExcludes := make([]string, 0, len(excludeSubdirs))
+	for _, ex := range excludeSubdirs {
+		if normEx, _ := normalizeRelPath(ex); normEx != "" {
+			cleanedExcludes = append(cleanedExcludes, normEx)
+		}
+	}
+
 	set := &FileSet{
-		root:          absRoot,
-		ignores:       readGitignore(absRoot, ""),
-		customIgnores: custom,
+		root:            absRoot,
+		ignores:         readGitignore(absRoot, ""),
+		excludedSubdirs: cleanedExcludes,
+	}
+	if normMod == "" {
+		set.customIgnores = custom
+	} else {
+		set.parentPrefix = normMod
+		set.parentIgnores = readAncestorGitignores(absRepo, normMod)
+		set.parentCustomIgnores = custom
 	}
 
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
@@ -116,7 +153,7 @@ func NewFileSetWithIgnores(root string, extraIgnores []string) (*FileSet, error)
 		}
 
 		if d.IsDir() {
-			if shouldSkipDir(d.Name(), rel) || set.matchesIgnoreRules(rel, true) {
+			if set.isExcludedSubdir(rel) || shouldSkipDir(d.Name(), rel) || set.matchesIgnoreRules(rel, true) {
 				return fs.SkipDir
 			}
 			// 进入未跳过的子目录时，顺带加载其局部 .gitignore（例如前端子模块）
@@ -151,6 +188,31 @@ func NewFileSetWithIgnores(root string, extraIgnores []string) (*FileSet, error)
 
 	sort.Slice(set.files, func(i, j int) bool { return set.files[i].Rel < set.files[j].Rel })
 	return set, nil
+}
+
+// readAncestorGitignores 按从外到内的顺序加载仓库根到子模块父目录之间的所有 .gitignore
+func readAncestorGitignores(absRepo, normMod string) []ignoreRule {
+	rules := readGitignore(absRepo, "")
+	parts := strings.Split(normMod, "/")
+	// 不加载末段（子模块目录自身），该目录的 .gitignore 由 set.ignores 直接加载
+	for i := 1; i < len(parts); i++ {
+		base := strings.Join(parts[:i], "/")
+		dir := filepath.Join(absRepo, filepath.FromSlash(base))
+		if nested := readGitignore(dir, base); len(nested) > 0 {
+			rules = append(rules, nested...)
+		}
+	}
+	return rules
+}
+
+// isExcludedSubdir 报告相对路径是否落在被划归到子模块的目录中
+func (f *FileSet) isExcludedSubdir(norm string) bool {
+	for _, ex := range f.excludedSubdirs {
+		if norm == ex || strings.HasPrefix(norm, ex+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // Root 项目的绝对根目录
@@ -366,15 +428,34 @@ func parseIgnoreRule(raw, baseDir string) (ignoreRule, bool) {
 	return r, true
 }
 
-// matchesIgnoreRules 按规则顺序求值，先应用 .gitignore 再应用项目自定义规则
+// matchesIgnoreRules 按规则顺序求值，先应用祖先与局部 .gitignore，再应用项目自定义规则
 // 后面的否定规则（!）可以重新放行先前命中的路径
 func (f *FileSet) matchesIgnoreRules(norm string, isDir bool) bool {
-	if (len(f.ignores) == 0 && len(f.customIgnores) == 0) || norm == "" {
+	if norm == "" {
 		return false
 	}
+	if len(f.parentIgnores) == 0 && len(f.ignores) == 0 &&
+		len(f.parentCustomIgnores) == 0 && len(f.customIgnores) == 0 {
+		return false
+	}
+	repoRel := norm
+	if f.parentPrefix != "" {
+		repoRel = f.parentPrefix + "/" + norm
+	}
+
 	ignored := false
+	for _, rule := range f.parentIgnores {
+		if rule.matches(repoRel, isDir) {
+			ignored = !rule.negated
+		}
+	}
 	for _, rule := range f.ignores {
 		if rule.matches(norm, isDir) {
+			ignored = !rule.negated
+		}
+	}
+	for _, rule := range f.parentCustomIgnores {
+		if rule.matches(repoRel, isDir) {
 			ignored = !rule.negated
 		}
 	}

@@ -364,9 +364,7 @@ func (s *Service) Info(ctx context.Context) SystemInfo {
 //
 // 只回答一个问题：这个项目该跑的分析器里，有几个因为工具缺失跑不了
 //
-// 「该跑」按项目语言算。一台机器上的分析器覆盖各种语言，不做这层过滤，一个
-// JavaScript 项目会被告知缺十一个 Go / Rust / Python 工具，把真正缺的那个淹掉
-//
+// 「该跑」按项目配置的所有模块语言算，并在对应模块目录下判定项目级依赖工具（如 frontend/node_modules）。
 // Analyzers 是可用的那些，Blocked 是无法运行的，每项带着分析器自己声明的安装方法
 func (s *Service) ScanPreflight(ctx context.Context, projectID string) (*ScanPreflight, error) {
 	project, err := s.ResolveProject(ctx, projectID)
@@ -375,7 +373,7 @@ func (s *Service) ScanPreflight(ctx context.Context, projectID string) (*ScanPre
 	}
 
 	lang := project.Language
-	readiness := analyzer.ReadinessInProject(s.Registry, s.Avail, lang, project.Kind, project.LocalPath)
+	readiness := analyzer.ReadinessInModules(s.Registry, s.Avail, project.LocalPath, project.EffectiveModules())
 	// 项目已固定自定义分析器集合时，预检只检查用户选中的那些，不对已取消勾选的工具弹缺失提醒
 	selected := pickAnalyzers(nil, project.DefaultAnalyzers, s.Cfg.ScanSnapshot().EnabledAnalyzers)
 	selectedSet := make(map[string]bool, len(selected))

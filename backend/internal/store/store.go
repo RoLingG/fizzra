@@ -37,6 +37,8 @@ type ProjectRepo interface {
 	GetByName(name string) (*model.Project, error)
 	List() ([]model.Project, error)
 	SetLastAnalysis(projectID, analysisID string) error
+	// Reorder 按传入 ID 顺序批量更新项目的自定义排序权重
+	Reorder(ids []string) error
 }
 
 type AnalysisRepo interface {

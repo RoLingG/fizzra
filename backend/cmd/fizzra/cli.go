@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rolingg/fizzra/backend/internal/analyzer"
 	"github.com/rolingg/fizzra/backend/internal/model"
 	"github.com/rolingg/fizzra/backend/internal/quality"
 	"github.com/rolingg/fizzra/backend/internal/report"
@@ -168,10 +169,10 @@ func resolveTarget(ctx context.Context, app *App, opts cliOptions) (*model.Proje
 
 	// 复用已指向该目录的项目，反复的 CI 运行因此不会往数据库里塞一堆重复项
 	//
-	// 语言是重新检测的而不是直接信旧的。在语言检测存在之前注册的项目带着旧的硬编码 "go"，
-	// 沿用它会让 Go 分析器永远对着 Rust 代码树跑，而那正是这套检测要防的静默零结果失败。
-	// 重新检测也覆盖了仓库后来才加上清单文件这种常见情况
-	language, kind := detectLanguageKind(abs)
+	// 语言和模块布局是重新检测的而不是直接信旧的：覆盖早年硬编码 "go" 的历史记录，
+	// 也覆盖仓库后来新增前端或子服务模块的情况；若用户已显式配置 Modules 则尊重手工配置
+	language, kind, detectedModules := analyzer.DetectProjectModules(abs)
+	autoModules := persistableModules(detectedModules)
 
 	projects, err := app.Svc.ListProjects(ctx)
 	if err != nil {
@@ -182,10 +183,22 @@ func resolveTarget(ctx context.Context, app *App, opts cliOptions) (*model.Proje
 		if p.LocalPath == "" || !samePath(p.LocalPath, abs) {
 			continue
 		}
+		// 用户手工配置过模块列表时不再自动覆盖，保持 CLI 与 UI 设置一致
+		if len(p.Modules) > 0 {
+			return &p.Project, nil
+		}
 		// Kind 也要比对：项目加了 wails.json 之后 language 仍是 go，
-		// 但 kind 从 go 变成 wails，只比语言会漏掉这次升级
-		if p.Language != language || p.Kind != kind {
-			updated, err := app.Svc.SetLanguage(ctx, p.ID, language, kind)
+		// 但 kind 从空变成 wails，只比语言会漏掉这次升级
+		if p.Language != language || p.Kind != kind || len(autoModules) > 0 {
+			in := service.UpdateProjectInput{
+				Language: &language,
+				Kind:     &kind,
+			}
+			if len(autoModules) > 0 {
+				mods := autoModules
+				in.Modules = &mods
+			}
+			updated, err := app.Svc.UpdateProject(ctx, p.ID, in)
 			if err != nil {
 				// 不致命：扫描仍可用已存的值继续，但要说明，而不是静默扫错语言
 				return nil, fmt.Errorf("update language for %s: %w", p.Name, err)
@@ -202,6 +215,7 @@ func resolveTarget(ctx context.Context, app *App, opts cliOptions) (*model.Proje
 		LocalPath:   abs,
 		Language:    language,
 		Kind:        kind,
+		Modules:     autoModules,
 	})
 	if err != nil {
 		// 重名不致命：回退到由路径派生的名字，不同检出的反复扫描因此仍可区分
@@ -210,6 +224,7 @@ func resolveTarget(ctx context.Context, app *App, opts cliOptions) (*model.Proje
 			LocalPath: abs,
 			Language:  language,
 			Kind:      kind,
+			Modules:   autoModules,
 		})
 		if err != nil {
 			return nil, err
@@ -218,158 +233,20 @@ func resolveTarget(ctx context.Context, app *App, opts cliOptions) (*model.Proje
 	return project, nil
 }
 
+// persistableModules 决定自动识别出的模块是否需要写入 Project.Modules
+// 单个根目录模块用 Language/Kind 即可表达，留空可保持单语言项目与旧数据结构一致
+func persistableModules(detected []model.ProjectModule) []model.ProjectModule {
+	if len(detected) > 1 || (len(detected) == 1 && detected[0].Path != ".") {
+		return detected
+	}
+	return nil
+}
+
 // detectLanguageKind 根据目录里包含的清单文件猜测其生态与框架
-//
-// 检测决定分析器的选择，所以猜错直接决定了这次扫描到底查不查东西。在这之前，它对
-// 所有不是 Wails 的东西一律返回 "go"，于是一个通过 `fizzra scan <path>` 注册的
-// Rust 项目会变成 Go 项目，每个分析器都空转，结果是干净的评分
-//
-// 根目录和一层子目录都会被搜索，因为框架并不总是把清单放在顶层。Tauri 应用就是迫使
-// 这么做的例子，它的 Cargo.toml 在 src-tauri/ 下，而根目录只有一个给前端的
-// package.json，所以只查根目录会把一个 Rust 后端归类成 JavaScript 项目，然后发现
-// 没有东西可查
-//
-// 顺序很要紧：
-//   - 先看框架标记，因为它们既标识语言也标识项目类型
-//   - 再看语言清单，根目录先于子目录，这样一个根目录已说明自身身份的仓库不会被一个
-//     vendored 的子项目覆盖
+// 复用 analyzer.DetectProjectModules，确保 CLI 与 Web API 自动识别口径完全一致
 func detectLanguageKind(dir string) (language, kind string) {
-	// frameworkAt 报告框架标记是否存在于 dir 或下一层，Tauri 和 Wails 都把标记放在
-	// 那里
-	exists := func(name string) bool {
-		_, err := os.Stat(filepath.Join(dir, name))
-		return err == nil
-	}
-	// 部分清单没有固定文件名（.csproj 随项目命名），按后缀匹配
-	hasSuffix := func(suffix string) bool {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return false
-		}
-		for _, e := range entries {
-			if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), suffix) {
-				return true
-			}
-		}
-		return false
-	}
-
-	switch {
-	case exists("wails.json"):
-		return model.LanguageGo, model.ProjectKindWails
-	case exists("tauri.conf.json") || exists(filepath.Join("src-tauri", "tauri.conf.json")):
-		return model.LanguageRust, ""
-	}
-
-	// 语言清单，根目录优先
-	manifests := []struct {
-		names    []string
-		language string
-	}{
-		{[]string{"go.mod"}, model.LanguageGo},
-		{[]string{"Cargo.toml"}, model.LanguageRust},
-		{[]string{"pyproject.toml", "setup.py", "requirements.txt"}, model.LanguagePython},
-		// pom.xml 与 build.gradle 是 Java 的两类构建清单，排在 package.json 之前
-		// 一个带前端子模块的 Java 仓库根目录往往两者都有，而源码主体在 Java 一侧
-		{[]string{"pom.xml", "build.gradle", "build.gradle.kts"}, model.LanguageJava},
-		{[]string{".csproj", ".sln"}, model.LanguageCSharp},
-		{[]string{"package.json", "tsconfig.json"}, model.LanguageJavaScript},
-		// C/C++ 和 PHP 没有通用的清单文件，只能看源码扩展名。放在最后：有清单的
-		// 项目先按清单判定，否则一个带 .cpp 的 JS 仓库会被误认成 C++
-		//
-		// composer.json 排在 .php 之前，一个同时有前端构建的 PHP 仓库根目录往往
-		// 两者都有，项目主体仍按 PHP 算
-		{[]string{"composer.json"}, model.LanguagePHP},
-		{[]string{".c", ".cc", ".cpp", ".cxx"}, model.LanguageCpp},
-		{[]string{".php"}, model.LanguagePHP},
-	}
-
-	for _, m := range manifests {
-		for _, name := range m.names {
-			// 以点开头的项是后缀，见 hasSuffix
-			if strings.HasPrefix(name, ".") {
-				if hasSuffix(name) {
-					return m.language, ""
-				}
-				continue
-			}
-			if exists(name) {
-				return m.language, ""
-			}
-		}
-	}
-
-	// 根目录什么都没有时检查直接子目录，跳过那些放依赖或构建产物而非源码的
-	for _, m := range manifests {
-		for _, name := range m.names {
-			if strings.HasPrefix(name, ".") {
-				if subdirHasSuffix(dir, name) {
-					return m.language, ""
-				}
-				continue
-			}
-			if subdirHasManifest(dir, name) {
-				return m.language, ""
-			}
-		}
-	}
-
-	// 哪里都没有清单时默认成 Go
-	// 那是未构建或只有文档的仓库常见的样子，扫描会报出什么都没跑，而不是报通过
-	return model.LanguageGo, ""
-}
-
-// subdirHasManifest 报告该目录的直接子目录中是否恰好有一个包含所给文件
-//
-// 只考虑直接子目录。五层之下的 Cargo.toml 属于某个依赖或 vendored crate，不是项目
-// 自己的清单，把它当成项目清单会让一个内含 Rust 工具的 Go 仓库被归错类
-func subdirHasManifest(dir, name string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() || skipDetectDir(e.Name()) {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(dir, e.Name(), name)); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// subdirHasSuffix 与 subdirHasManifest 同理，按扩展名匹配
-func subdirHasSuffix(dir, suffix string) bool {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() || skipDetectDir(e.Name()) {
-			continue
-		}
-		inner, err := os.ReadDir(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		for _, f := range inner {
-			if !f.IsDir() && strings.EqualFold(filepath.Ext(f.Name()), suffix) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// skipDetectDir 列出永远不会放着项目自身清单的目录
-func skipDetectDir(name string) bool {
-	switch name {
-	case "node_modules", "vendor", "target", "dist", "build", ".git", ".venv", "venv":
-		return true
-	}
-	// 隐藏目录是工具链的东西，不是源码
-	return strings.HasPrefix(name, ".")
+	language, kind, _ = analyzer.DetectProjectModules(dir)
+	return language, kind
 }
 
 func samePath(a, b string) bool {
@@ -603,6 +480,10 @@ func printScanSummaryTo(w io.Writer, project *model.Project, analysis *model.Ana
 		fmt.Fprintf(w, "     the real issue count. Fix the failure and re-run before trusting it.\n\n")
 	}
 
+	if modSummary := formatProjectModules(project.Modules); modSummary != "" {
+		fmt.Fprintf(w, "  Modules        %s\n", modSummary)
+	}
+
 	score := analysis.Score
 
 	fmt.Fprintf(w, "  Score          %.1f/100  (%s)\n", score, quality.Grade(score))
@@ -686,6 +567,26 @@ func printScanSummaryTo(w io.Writer, project *model.Project, analysis *model.Ana
 		}
 	}
 	fmt.Fprintln(w)
+}
+
+// formatProjectModules 格式化多模块或非根目录子模块摘要，单根目录项目返回空字符串保持原输出简洁
+func formatProjectModules(modules []model.ProjectModule) string {
+	if len(modules) == 0 || (len(modules) == 1 && (modules[0].Path == "" || modules[0].Path == ".")) {
+		return ""
+	}
+	parts := make([]string, 0, len(modules))
+	for _, m := range modules {
+		p := m.Path
+		if p == "" {
+			p = "."
+		}
+		if m.Kind != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s/%s)", p, m.Language, m.Kind))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%s)", p, m.Language))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 // printReasons 打印与 names 对齐的原因，最多两条

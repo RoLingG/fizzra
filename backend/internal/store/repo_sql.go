@@ -126,7 +126,7 @@ func (r *projectRepo) GetByName(name string) (*model.Project, error) {
 
 func (r *projectRepo) List() ([]model.Project, error) {
 	var out []model.Project
-	if err := r.db.Order("created_at DESC").Find(&out).Error; err != nil {
+	if err := r.db.Order("sort_order ASC, created_at DESC").Find(&out).Error; err != nil {
 		return nil, translateError(err)
 	}
 	return out, nil
@@ -136,6 +136,23 @@ func (r *projectRepo) SetLastAnalysis(projectID, analysisID string) error {
 	return translateError(r.db.Model(&model.Project{}).
 		Where("id = ?", projectID).
 		Update("last_analysis_id", analysisID).Error)
+}
+
+// Reorder 按传入 ID 顺序批量更新项目排序权重（从 1 起步，未传入的新增项目保持 0 置顶）
+func (r *projectRepo) Reorder(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return translateError(r.db.Transaction(func(tx *gorm.DB) error {
+		for idx, id := range ids {
+			if err := tx.Model(&model.Project{}).
+				Where("id = ?", id).
+				Update("sort_order", idx+1).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
 }
 
 // ---------------------------------------------------------------------------

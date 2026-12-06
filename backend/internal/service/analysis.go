@@ -32,8 +32,8 @@ func (s *Service) StartAnalysis(ctx context.Context, in StartAnalysisInput) (*mo
 	}
 
 	// 现在就解析分析器集合，非法的名字因此在请求时就失败
-	// 跟随默认集（picked 为空）时按项目语言与框架筛选，避免把其他语言或框架专项分析器
-	// 写入 analysis.Analyzers 并在扫描结束后误报为「已跳过」
+	// 跟随默认集（picked 为空）时按项目全部生效模块筛选，避免多语言项目漏掉子模块分析器，
+	// 同时也避免把无关语言或框架专项分析器写入 analysis.Analyzers 并在扫描结束后误报为「已跳过」
 	picked := pickAnalyzers(in.Analyzers, project.DefaultAnalyzers, s.Cfg.ScanSnapshot().EnabledAnalyzers)
 	var names []string
 	if len(picked) > 0 {
@@ -46,7 +46,7 @@ func (s *Service) StartAnalysis(ctx context.Context, in StartAnalysisInput) (*mo
 			names = append(names, a.Name())
 		}
 	} else {
-		analyzers, err := s.Registry.NewForProject(nil, project.Language, project.Kind)
+		analyzers, err := s.Registry.NewForModules(nil, project.EffectiveModules())
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
 		}

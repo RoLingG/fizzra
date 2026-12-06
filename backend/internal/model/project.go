@@ -1,8 +1,32 @@
 package model
 
 import (
+	"fmt"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
+
+// ProjectModule 描述多语言或 Monorepo 项目中的一个独立扫描模块
+//
+// Path 为相对仓库根的斜杠路径（根目录写作 "."），Language 与 Kind 沿用 Project 的语种与框架定义
+type ProjectModule struct {
+	Path     string `json:"path"`
+	Language string `json:"language"`
+	Kind     string `json:"kind,omitempty"`
+}
+
+// AnalyzerTiming 记录单个分析器在某次扫描（及所属模块）中的执行耗时与结局
+type AnalyzerTiming struct {
+	Analyzer   string `json:"analyzer"`
+	Module     string `json:"module,omitempty"`
+	DurationMS int64  `json:"durationMs"`
+	Issues     int    `json:"issues"`
+	// Status 取值：ok、skipped、failed
+	Status string `json:"status"`
+}
 
 // Project 一个注册用于分析的仓库
 type Project struct {
@@ -17,6 +41,8 @@ type Project struct {
 	// 它与 Language 正交，一个 Wails 项目的 Language 是 go，Kind 是 wails，
 	// 分开才能避免枚举那些根本不可能存在的「框架-语言」组合，比如 rust-wails
 	Kind string `json:"kind" gorm:"size:32"`
+	// Modules 多语言或 Monorepo 项目的子模块配置；为空时按单语言项目（Language + Kind）扫描根目录
+	Modules ProjectModules `json:"modules,omitempty" gorm:"type:text"`
 	// Color 面板卡片用的十六进制强调色
 	Color string `json:"color" gorm:"size:16"`
 
@@ -26,10 +52,110 @@ type Project struct {
 	IgnoreTests bool `json:"ignoreTests" gorm:"default:false"`
 	// IgnorePaths 项目级自定义忽略路径模式（按 gitignore 语法，每项一条），与 .gitignore 协同生效
 	IgnorePaths MultiString `json:"ignorePaths" gorm:"type:text"`
+	// SortOrder 项目列表的自定义显示顺序，数值越小越靠前；同值按创建时间倒序兜底
+	SortOrder int `json:"sortOrder" gorm:"default:0"`
 
 	LastAnalysisID string    `json:"lastAnalysisId" gorm:"size:64"`
 	CreatedAt      time.Time `json:"createdAt"`
 	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// EffectiveModules 返回该项目参与扫描的有效模块列表
+//
+// 未配置多模块时回退到单模块根路径，确保既有单语言项目零迁移且行为完全一致
+func (p *Project) EffectiveModules() []ProjectModule {
+	if p == nil {
+		return nil
+	}
+	if len(p.Modules) == 0 {
+		lang := p.Language
+		if lang == "" {
+			lang = LanguageGo
+		}
+		return []ProjectModule{{
+			Path:     ".",
+			Language: lang,
+			Kind:     p.Kind,
+		}}
+	}
+	out := make([]ProjectModule, 0, len(p.Modules))
+	for _, m := range p.Modules {
+		mp := strings.TrimSpace(m.Path)
+		if mp == "" {
+			mp = "."
+		}
+		lang := strings.TrimSpace(m.Language)
+		if lang == "" {
+			lang = p.Language
+			if lang == "" {
+				lang = LanguageGo
+			}
+		}
+		out = append(out, ProjectModule{
+			Path:     mp,
+			Language: lang,
+			Kind:     strings.TrimSpace(m.Kind),
+		})
+	}
+	return out
+}
+
+// NormalizeModules 归一化并校验模块列表，拒绝越界绝对路径、未知语种与重复路径
+func NormalizeModules(raw []ProjectModule) ([]ProjectModule, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	out := make([]ProjectModule, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		normPath, err := normalizeModulePath(item.Path)
+		if err != nil {
+			return nil, err
+		}
+		if seen[normPath] {
+			return nil, fmt.Errorf("duplicate module path %q", normPath)
+		}
+		seen[normPath] = true
+
+		lang := strings.TrimSpace(item.Language)
+		if !slices.Contains(AllLanguages, lang) {
+			return nil, fmt.Errorf("module %q: language %q is not supported (valid: %v)", normPath, lang, AllLanguages)
+		}
+		kind := strings.TrimSpace(item.Kind)
+		if !KindIsValidFor(lang, kind) {
+			return nil, fmt.Errorf("module %q: kind %q is not valid for language %q", normPath, kind, lang)
+		}
+		out = append(out, ProjectModule{
+			Path:     normPath,
+			Language: lang,
+			Kind:     kind,
+		})
+	}
+	return out, nil
+}
+
+// normalizeModulePath 规范化模块相对路径，根目录统一表示为 "."
+func normalizeModulePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "." {
+		return ".", nil
+	}
+	if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) {
+		return "", fmt.Errorf("module path %q must be relative to project root", raw)
+	}
+	// 同时在非 Windows 平台上拦截形如 C:/foo 的盘符路径
+	if len(trimmed) >= 2 && trimmed[1] == ':' {
+		return "", fmt.Errorf("module path %q must be relative to project root", raw)
+	}
+	slashed := strings.ReplaceAll(trimmed, `\`, "/")
+	cleaned := path.Clean(slashed)
+	if cleaned == "." || cleaned == "" {
+		return ".", nil
+	}
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("module path %q escapes project root", raw)
+	}
+	return cleaned, nil
 }
 
 // 框架。Kind 与 Language 正交，见字段处的说明
@@ -139,6 +265,9 @@ type Analysis struct {
 	// 但 CI 的 --allow-skipped 需要区分「一个都没跑」和「跑了度量、只是缺工具的检查被
 	// 跳过」：前者放行等于什么都验过还报通过，后者在有度量兜底时是可以接受的过渡
 	AnalyzersCompleted int `json:"analyzersCompleted" gorm:"default:0"`
+
+	// AnalyzerTimings 记录本次扫描各分析器的实际耗时明细（按耗时降序），供概览页性能观测与历史对比
+	AnalyzerTimings AnalyzerTimings `json:"analyzerTimings,omitempty" gorm:"type:text"`
 
 	// Metrics  JSON 编码的 model.Metrics 快照
 	Metrics Metrics `json:"metrics" gorm:"type:text"`

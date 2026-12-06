@@ -58,9 +58,11 @@ func NewRouter(h *Handler, opts RouterOptions) *gin.Engine {
 		{
 			projects.GET("", h.listProjects)
 			projects.POST("", h.createProject)
-			// 批量删除注册在 /:id 之前。Gin 的路由树里静态段优先于参数段，顺序不影响
-			// 匹配，但集合级操作排在前面读起来更清楚
+			// 批量删除与目录自动识别注册在 /:id 之前。Gin 的路由树里静态段优先于参数段，
+			// 顺序不影响匹配，但集合级操作排在前面读起来更清楚
 			projects.DELETE("", h.deleteProjects)
+			projects.PUT("/reorder", h.reorderProjects)
+			projects.POST("/detect", h.detectProject)
 			projects.GET("/:id", h.getProject)
 			projects.PATCH("/:id", h.updateProject)
 			projects.DELETE("/:id", h.deleteProject)

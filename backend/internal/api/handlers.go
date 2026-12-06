@@ -114,6 +114,48 @@ func (h *Handler) deleteProjects(c *gin.Context) {
 	ok(c, gin.H{"deleted": deleted, "count": len(deleted)})
 }
 
+// reorderProjects 处理 PUT /api/v1/projects/reorder，持久化项目列表的自定义顺序
+func (h *Handler) reorderProjects(c *gin.Context) {
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		h.badRequest(c, "invalid request body: "+err.Error())
+		return
+	}
+	if len(body.IDs) == 0 {
+		h.badRequest(c, "ids is required and must not be empty")
+		return
+	}
+	if len(body.IDs) > maxBatchDelete {
+		h.badRequest(c, fmt.Sprintf("too many projects in one request (max %d)", maxBatchDelete))
+		return
+	}
+	if err := h.Svc.ReorderProjects(c.Request.Context(), body.IDs); err != nil {
+		h.fail(c, err)
+		return
+	}
+	ok(c, gin.H{"count": len(body.IDs)})
+}
+
+// detectProject 处理 POST /api/v1/projects/detect，识别本地目录的主语言与子模块布局
+func (h *Handler) detectProject(c *gin.Context) {
+	var body struct {
+		LocalPath string `json:"localPath"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		h.badRequest(c, "invalid request body: "+err.Error())
+		return
+	}
+
+	detected, err := h.Svc.DetectProject(c.Request.Context(), body.LocalPath)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	ok(c, detected)
+}
+
 // projectOverview 一次往返就给出项目详情页需要的全部内容
 func (h *Handler) projectOverview(c *gin.Context) {
 	overview, err := h.Svc.GetProjectOverview(c.Request.Context(), c.Param("id"))
