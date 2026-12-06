@@ -5,14 +5,15 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 
-import type { AnalyzerReadiness, ProjectKind } from '@/api/types'
-import { analyzerAppliesToProject } from '@/api/format'
+import type { AnalyzerReadiness, ProjectKind, ProjectModule } from '@/api/types'
+import { analyzerAppliesToModules, effectiveProjectModules } from '@/api/format'
 import { localizeAnalyzerDescription, localizeAnalyzerSummary } from '@/locales/analyzerText'
 import { useSystemStore } from '@/stores/system'
 
 const props = defineProps<{
   language: string
   kind: ProjectKind
+  modules?: ProjectModule[] | null
   defaultAnalyzers: string[] | null
   saving: boolean
 }>()
@@ -77,10 +78,48 @@ function categoryToGroup(category: string): GroupKey {
 
 const mode = ref<Mode>('default')
 const selected = ref<string[]>([])
+const stageRef = ref<HTMLElement | null>(null)
+const stageTransitioning = ref(false)
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
+function resetStageHeight() {
+  const stage = stageRef.value
+  if (stage) stage.style.height = ''
+  stageTransitioning.value = false
+}
+
+// 切换默认/自定义视图时锁定当前高度，再平滑过渡到目标视图高度，避免底部按钮瞬间跳动
+function onModeBeforeLeave() {
+  if (prefersReducedMotion()) return
+  const stage = stageRef.value
+  if (!stage) return
+  stage.style.height = `${stage.getBoundingClientRect().height}px`
+  stageTransitioning.value = true
+}
+
+function onModeEnter(el: Element) {
+  if (prefersReducedMotion()) return
+  const stage = stageRef.value
+  if (!stage) return
+  const nextHeight = (el as HTMLElement).offsetHeight
+  void stage.offsetHeight
+  stage.style.height = `${nextHeight}px`
+}
+
+const effectiveModules = computed(() =>
+  effectiveProjectModules(props.language, props.kind, props.modules),
+)
 
 const applicableAnalyzers = computed<AnalyzerReadiness[]>(() =>
   allAnalyzers.value
-    .filter((a) => analyzerAppliesToProject(a, props.language, props.kind))
+    .filter((a) => analyzerAppliesToModules(a, effectiveModules.value))
     .map((a) => localizeAnalyzerDescription(a)),
 )
 
@@ -116,12 +155,12 @@ function syncFromProps() {
 }
 
 watch(
-  () => [props.defaultAnalyzers, props.language, props.kind] as const,
+  () => [props.defaultAnalyzers, props.language, props.kind, props.modules] as const,
   () => syncFromProps(),
   { immediate: true, deep: true },
 )
 
-// 切换框架后若处于自定义模式，移除不再适用于新框架的勾选
+// 切换框架或模块后若处于自定义模式，移除不再适用于新模块集合的勾选
 watch(applicableNameSet, (valid) => {
   if (valid.size === 0 || mode.value !== 'custom') return
   selected.value = selected.value.filter((name) => valid.has(name))
@@ -212,119 +251,144 @@ onMounted(() => {
       </el-radio-group>
     </div>
 
-    <div v-if="mode === 'custom'" class="custom-toolbar">
-      <span class="muted count-text">
-        {{ t('project.analyzersCustomCount', { selected: selected.length, total: applicableAnalyzers.length }) }}
-      </span>
-      <div class="custom-actions">
-        <el-button size="small" text @click="selectAllReady">
-          {{ t('project.analyzersSelectReady') }}
-        </el-button>
-        <el-button size="small" text @click="restoreDefault">
-          {{ t('project.analyzersResetDefault') }}
-        </el-button>
-      </div>
-    </div>
-
-    <div v-if="loadingSystem && applicableAnalyzers.length === 0" class="muted loading-hint">
-      {{ t('common.loading') }}
-    </div>
-
-    <template v-else-if="mode === 'default'">
-      <div class="default-preview">
-        <p class="muted preview-summary">
-          {{
-            t('project.analyzersDefaultSummary', {
-              ready: readyApplicable.length,
-              total: applicableAnalyzers.length,
-            })
-          }}
-        </p>
-        <div class="chip-list">
-          <span
-            v-for="item in applicableAnalyzers"
-            :key="item.name"
-            class="chip"
-            :class="{ unavailable: !item.ready }"
-            :title="item.ready && item.projectLocal ? t('system.projectLocalHint') : undefined"
-          >
-            <span class="mono chip-name">{{ item.name }}</span>
-            <span v-if="item.kinds?.length" class="chip-kind">
-              {{ t('project.analyzersFrameworkBadge') }}
-            </span>
-            <span
-              class="chip-dot"
-              :class="item.ready ? (item.projectLocal ? 'project-local' : 'ready') : 'missing'"
-            />
-          </span>
+    <div
+      ref="stageRef"
+      class="mode-stage"
+      :class="{ 'is-transitioning': stageTransitioning }"
+    >
+      <Transition
+        name="mode-fade"
+        mode="out-in"
+        @before-leave="onModeBeforeLeave"
+        @enter="onModeEnter"
+        @after-enter="resetStageHeight"
+        @leave-cancelled="resetStageHeight"
+      >
+        <div
+          v-if="loadingSystem && applicableAnalyzers.length === 0"
+          key="loading"
+          class="mode-pane muted loading-hint"
+        >
+          {{ t('common.loading') }}
         </div>
-      </div>
-    </template>
 
-    <template v-else>
-      <div class="groups">
-        <div v-for="group in groupedAnalyzers" :key="group.key" class="group">
-          <div class="group-title">{{ group.label }}</div>
-          <div class="analyzer-grid">
-            <label
-              v-for="item in group.items"
+        <div v-else-if="mode === 'default'" key="default" class="mode-pane default-preview">
+          <p class="muted preview-summary">
+            {{
+              t('project.analyzersDefaultSummary', {
+                ready: readyApplicable.length,
+                total: applicableAnalyzers.length,
+              })
+            }}
+          </p>
+          <div class="chip-list">
+            <span
+              v-for="item in applicableAnalyzers"
               :key="item.name"
-              class="analyzer-item"
-              :class="{
-                checked: isChecked(item.name),
-                unavailable: !item.ready && !isChecked(item.name),
-              }"
+              class="chip"
+              :class="{ unavailable: !item.ready }"
+              :title="item.ready && item.projectLocal ? t('system.projectLocalHint') : undefined"
             >
-              <el-checkbox
-                :model-value="isChecked(item.name)"
-                :disabled="!item.ready && !isChecked(item.name)"
-                @change="toggleAnalyzer(item.name, $event)"
+              <span class="mono chip-name">{{ item.name }}</span>
+              <span v-if="item.kinds?.length" class="chip-kind">
+                {{ t('project.analyzersFrameworkBadge') }}
+              </span>
+              <span
+                class="chip-dot"
+                :class="item.ready ? (item.projectLocal ? 'project-local' : 'ready') : 'missing'"
               />
-              <div class="item-body">
-                <div class="item-top">
-                  <span class="mono item-name">{{ item.name }}</span>
-                  <el-tag
-                    v-if="item.kinds?.length"
-                    size="small"
-                    type="info"
-                    effect="plain"
-                    class="item-tag"
-                  >
-                    {{ t('project.analyzersFrameworkBadge') }}
-                  </el-tag>
-                  <el-tooltip
-                    v-if="item.ready && item.projectLocal"
-                    placement="top"
-                    :content="t('system.projectLocalHint')"
-                  >
-                    <el-tag type="info" size="small" effect="plain" class="item-tag">
-                      {{ t('system.projectLocal') }}
-                    </el-tag>
-                  </el-tooltip>
-                  <el-tag
-                    v-else
-                    :type="item.ready ? 'success' : 'warning'"
-                    size="small"
-                    effect="plain"
-                    class="item-tag"
-                  >
-                    {{ item.ready ? t('system.ready') : t('system.unavailable') }}
-                  </el-tag>
-                </div>
-                <p class="muted item-desc">{{ summaryText(item) }}</p>
-                <p v-if="!item.ready && item.missingTools?.length" class="muted mono item-missing">
-                  {{ t('project.analyzersMissingTools', { tools: item.missingTools.join(', ') }) }}
-                </p>
-              </div>
-            </label>
+            </span>
           </div>
         </div>
-      </div>
 
-      <p v-if="selected.length === 0" class="warn-hint">
-        {{ t('project.analyzersNeedAtLeastOne') }}
-      </p>
-    </template>
+        <div v-else key="custom" class="mode-pane custom-pane">
+          <div class="custom-toolbar">
+            <span class="muted count-text">
+              {{
+                t('project.analyzersCustomCount', {
+                  selected: selected.length,
+                  total: applicableAnalyzers.length,
+                })
+              }}
+            </span>
+            <div class="custom-actions">
+              <el-button size="small" text @click="selectAllReady">
+                {{ t('project.analyzersSelectReady') }}
+              </el-button>
+              <el-button size="small" text @click="restoreDefault">
+                {{ t('project.analyzersResetDefault') }}
+              </el-button>
+            </div>
+          </div>
+
+          <div class="groups">
+            <div v-for="group in groupedAnalyzers" :key="group.key" class="group">
+              <div class="group-title">{{ group.label }}</div>
+              <div class="analyzer-grid">
+                <label
+                  v-for="item in group.items"
+                  :key="item.name"
+                  class="analyzer-item"
+                  :class="{
+                    checked: isChecked(item.name),
+                    unavailable: !item.ready && !isChecked(item.name),
+                  }"
+                >
+                  <el-checkbox
+                    :model-value="isChecked(item.name)"
+                    :disabled="!item.ready && !isChecked(item.name)"
+                    @change="toggleAnalyzer(item.name, $event)"
+                  />
+                  <div class="item-body">
+                    <div class="item-top">
+                      <span class="mono item-name">{{ item.name }}</span>
+                      <el-tag
+                        v-if="item.kinds?.length"
+                        size="small"
+                        type="info"
+                        effect="plain"
+                        class="item-tag"
+                      >
+                        {{ t('project.analyzersFrameworkBadge') }}
+                      </el-tag>
+                      <el-tooltip
+                        v-if="item.ready && item.projectLocal"
+                        placement="top"
+                        :content="t('system.projectLocalHint')"
+                      >
+                        <el-tag type="info" size="small" effect="plain" class="item-tag">
+                          {{ t('system.projectLocal') }}
+                        </el-tag>
+                      </el-tooltip>
+                      <el-tag
+                        v-else
+                        :type="item.ready ? 'success' : 'warning'"
+                        size="small"
+                        effect="plain"
+                        class="item-tag"
+                      >
+                        {{ item.ready ? t('system.ready') : t('system.unavailable') }}
+                      </el-tag>
+                    </div>
+                    <p class="muted item-desc">{{ summaryText(item) }}</p>
+                    <p
+                      v-if="!item.ready && item.missingTools?.length"
+                      class="muted mono item-missing"
+                    >
+                      {{ t('project.analyzersMissingTools', { tools: item.missingTools.join(', ') }) }}
+                    </p>
+                  </div>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <p v-if="selected.length === 0" class="warn-hint">
+            {{ t('project.analyzersNeedAtLeastOne') }}
+          </p>
+        </div>
+      </Transition>
+    </div>
 
     <div class="card-foot">
       <el-button type="primary" :disabled="!canSave" :loading="saving" @click="submit">
@@ -372,6 +436,55 @@ onMounted(() => {
 
 .mode-switch {
   flex: 0 0 auto;
+}
+
+/* 模式切换舞台：配合 JS 钩子做高度平滑过渡，与系统 --ease-out 动效语言保持一致 */
+.mode-stage {
+  position: relative;
+  transition: height 0.28s var(--ease-out);
+}
+
+.mode-stage.is-transitioning {
+  overflow: hidden;
+}
+
+.mode-pane {
+  display: flow-root;
+}
+
+.mode-fade-enter-active {
+  transition:
+    opacity 0.24s var(--ease-out),
+    transform 0.28s var(--ease-out);
+}
+
+.mode-fade-leave-active {
+  transition:
+    opacity 0.15s var(--ease-out),
+    transform 0.16s var(--ease-out);
+}
+
+.mode-fade-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.mode-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-stage,
+  .mode-fade-enter-active,
+  .mode-fade-leave-active {
+    transition: none;
+  }
+
+  .mode-fade-enter-from,
+  .mode-fade-leave-to {
+    transform: none;
+  }
 }
 
 .custom-toolbar {
@@ -493,7 +606,9 @@ onMounted(() => {
   border-radius: var(--r-sm);
   background: var(--surface);
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition:
+    border-color 0.15s var(--ease-out),
+    background-color 0.15s var(--ease-out);
 }
 
 .analyzer-item :deep(.el-checkbox) {

@@ -11,6 +11,7 @@ import type {
   BlockedAnalyzer,
   IssueStats,
   ProjectKind,
+  ProjectModule,
   ProjectOverview,
   QualityGate,
   TrendPoint,
@@ -34,7 +35,7 @@ const router = useRouter()
 
 const { t } = useI18n()
 
-const { formatRelative, languageLabel } = useFormat()
+const { formatRelative, projectLanguageLabel, projectModulesTooltip } = useFormat()
 const scanStore = useScanStore()
 
 const loading = ref(true)
@@ -77,6 +78,7 @@ const skipsOpen = ref(false)
 const savingGate = ref(false)
 const savingIgnoreTests = ref(false)
 const savingKind = ref(false)
+const savingModules = ref(false)
 const savingIgnorePaths = ref(false)
 const savingAnalyzers = ref(false)
 
@@ -359,6 +361,24 @@ async function saveIgnorePaths(paths: string[]) {
   }
 }
 
+async function saveModules(payload: { modules: ProjectModule[]; language?: string; kind?: ProjectKind }) {
+  if (!overview.value || savingModules.value) return
+  savingModules.value = true
+  try {
+    const updated = await projectApi.update(props.id, payload)
+    overview.value = { ...overview.value, project: updated }
+    ElMessage.success(
+      payload.modules.length === 0
+        ? t('project.modulesSavedSingle')
+        : t('project.modulesSaved', { count: payload.modules.length }),
+    )
+  } catch (error) {
+    reportError(error, t('errors.saveModules'))
+  } finally {
+    savingModules.value = false
+  }
+}
+
 onMounted(async () => {
   await load()
   if (inFlight.value && !scanConnected.value) schedulePoll()
@@ -382,8 +402,10 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
           <div class="title-row">
             <span class="title-dot" :style="{ background: project.color }" />
             <h1 class="display-sm title-name">{{ project.name }}</h1>
-            <!-- 仅展示语言：kind 对非 Go 项目无意义，wails 与 Go 并列易被误读为另一门语言 -->
-            <span class="lang-name">{{ languageLabel(project.language) }}</span>
+            <!-- 多模块项目拼接去重后的语言列表，悬浮展示各模块明细 -->
+            <span class="lang-name" :title="projectModulesTooltip(project.modules) || undefined">
+              {{ projectLanguageLabel(project) }}
+            </span>
             <el-tag v-if="project.ignoreTests" type="info" size="small" effect="plain" class="title-tag">
               {{ t('project.ignoreTestsBadge') }}
             </el-tag>
@@ -650,6 +672,7 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
             :latest="latest"
             :stats="stats"
             :trend="trend"
+            :history="history"
             :min-score="overview?.gate?.minScore"
           />
         </el-tab-pane>
@@ -668,21 +691,25 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
 
         <el-tab-pane :label="t('project.tabSettings')" name="settings">
           <ProjectGateSettingsTab
+            :scanning="Boolean(inFlight)"
             :gate="overview?.gate ?? null"
             :saving="savingGate"
             :language="project.language"
             :kind="projectFramework(project.kind)"
+            :modules="project.modules ?? null"
             :local-path="project.localPath"
             :default-analyzers="project.defaultAnalyzers ?? null"
             :ignore-tests="Boolean(project.ignoreTests)"
             :ignore-paths="project.ignorePaths ?? null"
             :saving-ignore-tests="savingIgnoreTests"
             :saving-kind="savingKind"
+            :saving-modules="savingModules"
             :saving-ignore-paths="savingIgnorePaths"
             :saving-analyzers="savingAnalyzers"
             @save="saveGate"
             @toggle-ignore-tests="toggleIgnoreTests"
             @change-kind="changeKind"
+            @save-modules="saveModules"
             @save-ignore-paths="saveIgnorePaths"
             @save-analyzers="saveAnalyzers"
           />

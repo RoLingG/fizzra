@@ -22,6 +22,8 @@ const props = defineProps<{
   analyzers?: string[]
 }>()
 
+const pageSizes = [25, 50, 100, 200]
+
 const loading = ref(false)
 const issues = ref<Issue[]>([])
 const total = ref(0)
@@ -36,7 +38,7 @@ const filters = reactive({
   file: '',
   orderBy: 'severity' as 'severity' | 'file' | 'analyzer' | 'recent',
   page: 1,
-  pageSize: 25,
+  pageSize: pageSizes[0],
 })
 
 const selected = ref<Issue | null>(null)
@@ -428,11 +430,12 @@ defineExpose({ reload: load })
       </el-table-column>
     </el-table>
 
+    <!-- 切换为更大分页量后，即使当前总数已落在一页内，也要保留分页器以便切回小分页量 -->
     <el-pagination
-      v-if="total > filters.pageSize"
+      v-if="total > pageSizes[0] || filters.pageSize !== pageSizes[0]"
       v-model:current-page="filters.page"
       v-model:page-size="filters.pageSize"
-      :page-sizes="[25, 50, 100, 200]"
+      :page-sizes="pageSizes"
       :total="total"
       layout="total, sizes, prev, pager, next"
       class="pager"

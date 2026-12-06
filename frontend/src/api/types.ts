@@ -13,6 +13,19 @@ export type ProjectKind = 'wails' | ''
 
 export type IssueStatus = 'open' | 'ignored' | 'false_positive'
 
+export interface ProjectModule {
+  path: string
+  language: ProjectLanguage | string
+  kind?: ProjectKind | string
+}
+
+export interface DetectedProject {
+  path: string
+  language: ProjectLanguage | string
+  kind: ProjectKind | string
+  modules: ProjectModule[]
+}
+
 export interface Envelope<T> {
   data?: T
   meta?: {
@@ -35,10 +48,12 @@ export interface Project {
   localPath: string
   language: ProjectLanguage | string
   kind: ProjectKind | string
+  modules?: ProjectModule[] | null
   color: string
   defaultAnalyzers: string[] | null
   ignoreTests?: boolean
   ignorePaths?: string[] | null
+  sortOrder?: number
   lastAnalysisId: string
   createdAt: string
   updatedAt: string
@@ -105,6 +120,14 @@ export interface Metrics {
   largestFiles: FileSize[] | null
 }
 
+export interface AnalyzerTiming {
+  analyzer: string
+  module?: string
+  durationMs: number
+  issues: number
+  status: 'ok' | 'skipped' | 'failed'
+}
+
 export interface Analysis {
   id: string
   projectId: string
@@ -130,6 +153,7 @@ export interface Analysis {
   gateStatus: GateStatus
   gateReason: string
   metrics: Metrics
+  analyzerTimings?: AnalyzerTiming[] | null
   createdAt: string
 
   // 有分析器没跑完时为 true：漏跑的分析器让发现的更少，分数反而虚高，界面要据此提醒
@@ -352,7 +376,9 @@ export interface CreateProjectInput {
   repoUrl?: string
   branch?: string
   localPath?: string
+  language?: ProjectLanguage | string
   kind?: ProjectKind
+  modules?: ProjectModule[]
   color?: string
   analyzers?: string[]
   ignoreTests?: boolean

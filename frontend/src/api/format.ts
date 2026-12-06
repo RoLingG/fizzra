@@ -1,4 +1,4 @@
-import type { AnalyzerReadiness, GateStatus, ProjectKind, Severity } from '@/api/types'
+import type { AnalyzerReadiness, GateStatus, ProjectKind, ProjectModule, Severity } from '@/api/types'
 
 // 纯展示函数，不依赖 i18n，需要翻译请用 useFormat
 
@@ -27,6 +27,51 @@ export function analyzerAppliesToProject(
   if (!langMatch) return false
   if (!analyzer.kinds || analyzer.kinds.length === 0) return true
   return kind !== '' && analyzer.kinds.includes(kind)
+}
+
+// 计算项目生效的模块列表，与 Go 侧 Project.EffectiveModules 口径一致
+export function effectiveProjectModules(
+  language: string,
+  kind: string | undefined,
+  modules?: ProjectModule[] | null,
+): ProjectModule[] {
+  if (modules && modules.length > 0) {
+    return modules.map((m) => ({
+      path: m.path || '.',
+      language: m.language || language || 'go',
+      kind: projectFramework(m.kind),
+    }))
+  }
+  return [{ path: '.', language: language || 'go', kind: projectFramework(kind) }]
+}
+
+// 判断某分析器是否适用于任一模块，与后端 analyzer.AppliesToModules 口径一致
+export function analyzerAppliesToModules(
+  analyzer: Pick<AnalyzerReadiness, 'languages' | 'kinds'>,
+  modules: ProjectModule[],
+): boolean {
+  if (modules.length === 0) return true
+  return modules.some((m) => analyzerAppliesToProject(analyzer, m.language, projectFramework(m.kind)))
+}
+
+// 返回项目生效模块中去重后的语言列表，保持出现顺序
+export function projectLanguages(language: string, modules?: ProjectModule[] | null): string[] {
+  const mods = effectiveProjectModules(language, '', modules)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const m of mods) {
+    if (m.language && !seen.has(m.language)) {
+      seen.add(m.language)
+      out.push(m.language)
+    }
+  }
+  return out.length > 0 ? out : [language || 'go']
+}
+
+// 判断是否启用了显式多模块或非根目录子模块配置
+export function isExplicitModules(modules?: ProjectModule[] | null): boolean {
+  if (!modules || modules.length === 0) return false
+  return modules.length > 1 || (modules[0].path !== '' && modules[0].path !== '.')
 }
 
 export function severityKey(severity: Severity | string): Severity {

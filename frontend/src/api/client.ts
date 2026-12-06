@@ -8,6 +8,7 @@ import type {
   AnalysisDetail,
   AnalyzerReadiness,
   CreateProjectInput,
+  DetectedProject,
   DirListing,
   Envelope,
   Issue,
@@ -146,6 +147,12 @@ export const projectApi = {
     return unwrap(data)
   },
 
+  /** 自动识别本地目录的主语言、框架与多模块布局 */
+  async detect(localPath: string): Promise<DetectedProject> {
+    const { data } = await http.post<Envelope<DetectedProject>>('/projects/detect', { localPath })
+    return unwrap(data)
+  },
+
   async create(input: CreateProjectInput): Promise<Project> {
     const { data } = await http.post<Envelope<Project>>('/projects', input)
     return unwrap(data)
@@ -166,6 +173,11 @@ export const projectApi = {
       data: { ids },
     })
     return unwrap(data).deleted ?? []
+  },
+
+  /** 按传入 ID 顺序持久化项目列表自定义排序 */
+  async reorder(ids: string[]): Promise<void> {
+    await http.put('/projects/reorder', { ids })
   },
 
   async trend(id: string, limit = 30): Promise<TrendPoint[]> {

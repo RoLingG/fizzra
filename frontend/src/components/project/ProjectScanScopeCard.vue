@@ -1,27 +1,21 @@
 <script setup lang="ts">
-// 项目设置卡片 1：扫描范围（忽略测试文件、自定义忽略路径）与项目框架类型切换
+// 项目设置卡片 2：扫描过滤（忽略测试文件开关与自定义忽略路径），长说明收纳至 ? Tooltip 保持界面清爽
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 
-import type { ProjectKind } from '@/api/types'
 import DirBrowserDialog from '@/components/system/DirBrowserDialog.vue'
-import { renderInlineCode } from '@/utils/inlineCode'
 
 const props = defineProps<{
-  language: string
-  kind: ProjectKind
   localPath?: string
   ignoreTests: boolean
   ignorePaths: string[] | null
   savingIgnoreTests: boolean
-  savingKind: boolean
   savingIgnorePaths: boolean
 }>()
 
 const emit = defineEmits<{
   'toggle-ignore-tests': [enabled: boolean]
-  'change-kind': [kind: ProjectKind]
   'save-ignore-paths': [paths: string[]]
 }>()
 
@@ -44,6 +38,7 @@ watch(
   { deep: true },
 )
 
+// stripWrappingQuotes 去掉用户从终端或资源管理器复制路径时带入的首尾引号
 function stripWrappingQuotes(raw: string): string {
   const s = raw.trim()
   if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
@@ -52,7 +47,7 @@ function stripWrappingQuotes(raw: string): string {
   return s
 }
 
-// 统一清洗用户输入或目录选择器返回的路径，并与后端 cleanIgnorePaths 保持同口径
+// normalizeInput 统一清洗手工输入或目录选择器返回的路径，并与后端 cleanIgnorePaths 保持同口径
 function normalizeInput(
   raw: string,
   fromBrowser: boolean,
@@ -98,10 +93,12 @@ function normalizeInput(
   return { ok: true, value: cleaned }
 }
 
+// clearError 在用户重新编辑输入框时清掉上一次校验错误
 function clearError() {
   inputError.value = ''
 }
 
+// addPath 校验并去重后追加一条忽略路径，触发父组件落库保存
 function addPath(raw: string, fromBrowser: boolean) {
   if (props.savingIgnorePaths) return
   const result = normalizeInput(raw, fromBrowser)
@@ -126,20 +123,24 @@ function addPath(raw: string, fromBrowser: boolean) {
   emit('save-ignore-paths', [...persistedPaths.value, result.value])
 }
 
+// submitPath 提交输入框中的忽略路径
 function submitPath() {
   if (!newPath.value.trim()) return
   addPath(newPath.value, false)
 }
 
+// openDirBrowser 打开项目子目录选择弹窗
 function openDirBrowser() {
   inputError.value = ''
   dirBrowserOpen.value = true
 }
 
+// onSelectDir 接收目录选择弹窗返回的绝对路径并按忽略目录添加
 function onSelectDir(dir: string) {
   addPath(dir, true)
 }
 
+// removePath 从已保存忽略列表中移除指定条目
 function removePath(target: string) {
   if (props.savingIgnorePaths) return
   inputError.value = ''
@@ -149,35 +150,40 @@ function removePath(target: string) {
   )
 }
 
+// clearIgnorePaths 清空全部自定义忽略路径
 function clearIgnorePaths() {
   if (props.savingIgnorePaths || persistedPaths.value.length === 0) return
   inputError.value = ''
   emit('save-ignore-paths', [])
 }
 
+// onToggleIgnoreTests 切换「忽略测试文件」开关并通知父组件保存
 function onToggleIgnoreTests(value: string | number | boolean) {
   emit('toggle-ignore-tests', Boolean(value))
-}
-
-function onChangeKind(value: string | number | boolean | undefined) {
-  const next: ProjectKind = value === 'wails' ? 'wails' : ''
-  if (next === props.kind) return
-  emit('change-kind', next)
 }
 </script>
 
 <template>
-  <section class="card panel scope-card stagger-item" :style="{ '--i': 0 }">
+  <section class="card panel filter-card stagger-item" :style="{ '--i': 1 }">
     <div class="card-head">
-      <h3 class="section-title">{{ t('project.scanScopeHeading') }}</h3>
-      <p class="muted sub">{{ t('project.scanScopeSub') }}</p>
+      <h3 class="section-title">{{ t('project.scanFilterHeading') }}</h3>
+      <p class="muted sub">{{ t('project.scanFilterSub') }}</p>
     </div>
 
-    <div class="scope-body">
-      <div class="setting-row">
-        <div class="setting-copy">
-          <div class="setting-label">{{ t('project.ignoreTestsLabel') }}</div>
-          <p class="muted setting-hint">{{ t('project.ignoreTestsHint') }}</p>
+    <div class="filter-body">
+      <div class="toggle-box">
+        <div class="toggle-copy">
+          <div class="label-with-help">
+            <span class="setting-label">{{ t('project.ignoreTestsLabel') }}</span>
+            <el-tooltip
+              placement="top"
+              :content="t('project.ignoreTestsHint')"
+              popper-class="settings-help-popper"
+            >
+              <button type="button" class="help-dot" :aria-label="t('project.ignoreTestsHint')">?</button>
+            </el-tooltip>
+          </div>
+          <p class="muted short-hint">{{ t('project.ignoreTestsShort') }}</p>
         </div>
         <el-switch
           class="row-control"
@@ -187,26 +193,18 @@ function onChangeKind(value: string | number | boolean | undefined) {
         />
       </div>
 
-      <div v-if="language === 'go'" class="setting-row divider">
-        <div class="setting-copy">
-          <div class="setting-label">{{ t('project.frameworkLabel') }}</div>
-          <p class="muted setting-hint">{{ t('project.frameworkHint') }}</p>
-        </div>
-        <el-radio-group
-          :model-value="kind"
-          size="small"
-          :disabled="savingKind"
-          class="row-control"
-          @change="onChangeKind"
-        >
-          <el-radio-button value="">{{ t('project.frameworkPlainGo') }}</el-radio-button>
-          <el-radio-button value="wails">{{ t('project.frameworkWails') }}</el-radio-button>
-        </el-radio-group>
-      </div>
-
-      <div class="setting-block divider">
+      <div class="ignore-section">
         <div class="ignore-head">
-          <div class="setting-label">{{ t('project.ignorePathsLabel') }}</div>
+          <div class="label-with-help">
+            <span class="setting-label">{{ t('project.ignorePathsLabel') }}</span>
+            <el-tooltip
+              placement="top"
+              :content="`${t('project.ignorePathsHint')} ${t('project.ignorePathsExamples')}`"
+              popper-class="settings-help-popper"
+            >
+              <button type="button" class="help-dot" :aria-label="t('project.ignorePathsHint')">?</button>
+            </el-tooltip>
+          </div>
           <el-button
             v-if="persistedPaths.length > 0"
             text
@@ -217,7 +215,7 @@ function onChangeKind(value: string | number | boolean | undefined) {
             {{ t('project.ignorePathsClear') }}
           </el-button>
         </div>
-        <p class="muted setting-hint">{{ t('project.ignorePathsHint') }}</p>
+        <p class="muted short-hint">{{ t('project.ignorePathsShort') }}</p>
 
         <div class="ignore-paths-form">
           <el-input
@@ -248,12 +246,6 @@ function onChangeKind(value: string | number | boolean | undefined) {
         </div>
 
         <p v-if="inputError" class="ignore-error" role="alert">{{ inputError }}</p>
-
-        <!-- ignorePathsExamples 已由 renderInlineCode 转义 -->
-        <p
-          class="muted ignore-examples inline-code-text"
-          v-html="renderInlineCode(t('project.ignorePathsExamples'))"
-        />
 
         <div v-if="persistedPaths.length" class="ignore-paths-list">
           <div v-for="item in persistedPaths" :key="item" class="ignore-path-row">
@@ -289,7 +281,7 @@ function onChangeKind(value: string | number | boolean | undefined) {
   padding: var(--s-lg);
 }
 
-.scope-card {
+.filter-card {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -305,38 +297,78 @@ function onChangeKind(value: string | number | boolean | undefined) {
   margin: 4px 0 0;
 }
 
-.scope-body {
+.filter-body {
   display: flex;
   flex-direction: column;
+  gap: var(--s-md);
   flex: 1 1 auto;
 }
 
-.setting-row {
+.toggle-box {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: var(--s-md);
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-sunken);
 }
 
-.setting-row.divider,
-.setting-block.divider {
-  margin-top: var(--s-md);
-  padding-top: var(--s-md);
-  border-top: 1px solid var(--border);
+.toggle-copy {
+  min-width: 0;
 }
 
-.setting-row.divider {
+.label-with-help {
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
 }
 
-.setting-block {
+.setting-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.short-hint {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.help-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+  flex: none;
+  transition:
+    border-color 0.15s var(--ease-out),
+    color 0.15s var(--ease-out);
+}
+
+.help-dot:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.row-control {
+  flex: 0 0 auto;
+}
+
+.ignore-section {
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
-}
-
-.setting-copy {
-  min-width: 0;
 }
 
 .ignore-head {
@@ -344,32 +376,10 @@ function onChangeKind(value: string | number | boolean | undefined) {
   align-items: center;
   justify-content: space-between;
   gap: var(--s-xs);
-  margin-bottom: 4px;
-}
-
-.ignore-head .setting-label {
-  margin-bottom: 0;
-}
-
-.setting-label {
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text);
-  margin-bottom: 4px;
-}
-
-.setting-hint {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.row-control {
-  flex: 0 0 auto;
 }
 
 .ignore-paths-form {
-  margin-top: var(--s-sm);
+  margin-top: var(--s-xs);
   display: flex;
   align-items: center;
   gap: var(--s-xs);
@@ -391,27 +401,12 @@ function onChangeKind(value: string | number | boolean | undefined) {
   word-break: break-all;
 }
 
-.ignore-examples {
-  margin: var(--s-xs) 0 0;
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.inline-code-text :deep(code) {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  padding: 1px 5px;
-  border-radius: var(--r-xs);
-  background: var(--surface-card);
-  color: var(--text-body);
-}
-
 .ignore-paths-list {
   margin-top: var(--s-sm);
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 220px;
+  max-height: 180px;
   overflow-y: auto;
 }
 
@@ -420,7 +415,7 @@ function onChangeKind(value: string | number | boolean | undefined) {
   align-items: center;
   justify-content: space-between;
   gap: var(--s-xs);
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: var(--r-sm);
   background: var(--surface-soft);
   border: 1px solid var(--border);
@@ -433,17 +428,13 @@ function onChangeKind(value: string | number | boolean | undefined) {
 }
 
 .ignore-paths-empty {
-  margin: var(--s-sm) 0 0;
+  margin: var(--s-xs) 0 0;
   font-size: 12px;
   line-height: 1.5;
 }
 
 @media (max-width: 540px) {
-  .setting-row {
-    flex-wrap: wrap;
-    gap: var(--s-sm);
-  }
-
+  .toggle-box,
   .ignore-paths-form {
     flex-wrap: wrap;
   }

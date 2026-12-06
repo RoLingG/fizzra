@@ -18,6 +18,7 @@
     "check:theme": "node scripts/check-theme-coverage.mjs"
   },
   "dependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@element-plus/icons-vue": "^2.3.2",
     "axios": "^1.20.0",
     "echarts": "^6.1.0",

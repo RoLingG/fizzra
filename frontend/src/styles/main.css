@@ -861,6 +861,11 @@ a:hover {
   border-color: var(--text);
 }
 
+.el-popper.settings-help-popper {
+  max-width: 280px;
+  line-height: 1.55;
+}
+
 .el-select-dropdown__item.is-selected {
   color: var(--accent);
   font-weight: 600;

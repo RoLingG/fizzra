@@ -5,14 +5,23 @@ import {
   formatDate,
   formatPercent,
   formatRelative,
+  isExplicitModules,
+  projectLanguages,
   renderRelative,
   severityKey,
 } from '@/api/format'
-import type { Issue } from '@/api/types'
+import type { Issue, ProjectModule } from '@/api/types'
 
 // 在 setup 中调用，读 locale.value 建立响应式依赖
 export function useFormat() {
   const { t, te, locale } = useI18n()
+
+  // JS/TS 用缩写以适配内联渲染，表单下拉框空间充足，仍用全称
+  const languageLabel = (language: string) => {
+    if (language === 'javascript') return t('projectsView.languageShort_javascript')
+    const key = `projectsView.language_${language}`
+    return te(key) ? t(key) : String(language)
+  }
 
   return {
     t,
@@ -43,11 +52,16 @@ export function useFormat() {
       return te(key) ? t(key) : String(name)
     },
 
-    // JS/TS 用缩写以适配内联渲染，表单下拉框空间充足，仍用全称
-    languageLabel: (language: string) => {
-      if (language === 'javascript') return t('projectsView.languageShort_javascript')
-      const key = `projectsView.language_${language}`
-      return te(key) ? t(key) : String(language)
+    languageLabel,
+
+    // 多语言项目拼接所有模块语言（如 Go · JS/TS），单语言项目与原 languageLabel 保持一致
+    projectLanguageLabel: (project: { language: string; modules?: ProjectModule[] | null }) =>
+      projectLanguages(project.language, project.modules).map(languageLabel).join(' · '),
+
+    // 多模块项目生成路径摘要供 tooltip 展示，单根目录项目返回空串
+    projectModulesTooltip: (modules?: ProjectModule[] | null) => {
+      if (!isExplicitModules(modules) || !modules) return ''
+      return modules.map((m) => `${m.path || '.'} (${languageLabel(m.language)})`).join(', ')
     },
 
     // 传入 locale.value 以便随语言更新
