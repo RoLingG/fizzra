@@ -34,7 +34,7 @@ function incompleteTooltip(row: Analysis): string {
 
 <template>
   <div data-tab="history" v-reveal>
-    <section class="card panel stagger-item" :style="{ '--i': 0 }">
+    <section class="card panel no-card-wave stagger-item" :style="{ '--i': 0 }">
       <el-table
         :data="history"
         row-key="id"

@@ -74,6 +74,10 @@
   --wave-2: #d4d4d4;
   --wave-3: #e8e8e8;
   --wave-card-fill: #f5f5f5;
+  --bubble-stroke: rgba(112, 112, 112, 0.56);
+  --bubble-fill: rgba(195, 195, 195, 0.24);
+  --bubble-dot: rgba(145, 145, 145, 0.5);
+  --bubble-glint: rgba(255, 255, 255, 0.88);
 
   --r-xs: 6px;
   --r-sm: 8px;
@@ -180,6 +184,10 @@
   --wave-2: #2b2b2b;
   --wave-3: #1c1c1c;
   --wave-card-fill: #181818;
+  --bubble-stroke: rgba(185, 185, 185, 0.44);
+  --bubble-fill: rgba(125, 125, 125, 0.18);
+  --bubble-dot: rgba(165, 165, 165, 0.4);
+  --bubble-glint: rgba(255, 255, 255, 0.55);
 }
 
 /* 深色系统上选择浅色时，这份要压过媒体查询 */
@@ -206,6 +214,10 @@
   --wave-2: #d4d4d4;
   --wave-3: #e8e8e8;
   --wave-card-fill: #f5f5f5;
+  --bubble-stroke: rgba(112, 112, 112, 0.56);
+  --bubble-fill: rgba(195, 195, 195, 0.24);
+  --bubble-dot: rgba(145, 145, 145, 0.5);
+  --bubble-glint: rgba(255, 255, 255, 0.88);
 }
 
 /* 没有显式选择时跟随系统 */
@@ -250,6 +262,10 @@
     --wave-2: #2b2b2b;
     --wave-3: #1c1c1c;
     --wave-card-fill: #181818;
+    --bubble-stroke: rgba(185, 185, 185, 0.44);
+    --bubble-fill: rgba(125, 125, 125, 0.18);
+    --bubble-dot: rgba(165, 165, 165, 0.4);
+    --bubble-glint: rgba(255, 255, 255, 0.55);
   }
 }
 

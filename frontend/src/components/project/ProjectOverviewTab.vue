@@ -179,8 +179,6 @@ const timingRows = computed<TimingRow[]>(() => {
 </script>
 
 <template>
-  <!-- 卡片按 DOM 顺序错峰出现，时序写在 `.stagger-item` 的 CSS 里，
-       不再和 v-reveal 各写一套 transform -->
   <div data-tab="overview" class="overview triple" v-reveal>
     <section class="card panel stagger-item" :style="{ '--i': 0 }">
       <h3 class="section-title">{{ t('project.scoreContribution') }}</h3>
@@ -322,8 +320,7 @@ const timingRows = computed<TimingRow[]>(() => {
       <p v-else class="muted timing-empty">{{ t('project.scanDurationEmpty') }}</p>
     </section>
 
-    <!-- 两张图的标题由 TrendChart 自带，外层不可再加标题 -->
-    <section class="card panel wide trend-panel stagger-item" :style="{ '--i': 4 }">
+    <section class="card panel wide trend-panel no-card-wave stagger-item" :style="{ '--i': 4 }">
       <Suspense>
         <TrendChart :trend="trend" :min-score="minScore" />
         <template #fallback><div class="skeleton" /></template>

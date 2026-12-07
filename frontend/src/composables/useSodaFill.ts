@@ -43,6 +43,8 @@ class Soda {
   private settleUntil = 0
 
   private palette = { w1: '', w2: '', w3: '', ink: '' }
+  private static readonly WAVE_SEG = 24
+  private readonly waveXs = new Float32Array(Soda.WAVE_SEG + 1)
 
   /* 边缘气泡贴着液面走，各有自己的相位和摆动 */
   private readonly edgeBubbles: EdgeBubble[] = Array.from({ length: 26 }, () => ({
@@ -163,13 +165,17 @@ class Soda {
     }
 
     /* 三层灰带横向并排，从右往左画，后画的盖掉前一次的右段 */
-    const SEG = 24
+    const SEG = Soda.WAVE_SEG
     const GAP = Math.max(18, W * 0.11)
     const bands = [
       { color: this.palette.w3, band: 2 }, // 浅灰，最前
       { color: this.palette.w2, band: 1 }, // 中灰
       { color: this.palette.ink, band: 0 }, // 墨色，最靠左
     ]
+
+    for (let i = 0; i <= SEG; i++) {
+      this.waveXs[i] = this.surfaceAt(t, i / SEG, 0)
+    }
 
     /* 收尾时让后两层随推进收窄，否则它们的右缘会停在按钮里露出灰斑 */
     const catchUp = 1 - Math.pow(this.progress, 0.6)
@@ -180,9 +186,7 @@ class Soda {
       ctx.beginPath()
       ctx.moveTo(-2, -2)
       for (let i = 0; i <= SEG; i++) {
-        const yr = i / SEG
-        const x = this.surfaceAt(t, yr, 0) + offset
-        ctx.lineTo(x, yr * (H + 4) - 2)
+        ctx.lineTo(this.waveXs[i] + offset, (i / SEG) * (H + 4) - 2)
       }
       ctx.lineTo(-2, H + 2)
       ctx.closePath()
@@ -409,14 +413,27 @@ export function attachSoda(button: HTMLElement): void {
 
 const SELECTOR = '.el-button--primary.soda'
 
+/** 扫描新增子树中的主按钮并挂载汽水填充 */
 function scan(root: ParentNode): void {
-  if (root instanceof HTMLElement && root.matches(SELECTOR)) attachSoda(root)
+  if (root instanceof HTMLElement) {
+    if (root.classList.contains('card-wave')) return
+    if (root.matches(SELECTOR)) attachSoda(root)
+    if (root.childElementCount === 0) return
+  }
   for (const el of root.querySelectorAll<HTMLElement>(SELECTOR)) attachSoda(el)
 }
 
+/** 清理被移除子树中的主按钮实例 */
 function detach(root: Node): void {
-  if (!(root instanceof HTMLElement)) return
-  for (const el of [root, ...root.querySelectorAll<HTMLElement>(SELECTOR)]) {
+  if (live.size === 0 || !(root instanceof HTMLElement)) return
+  if (root.classList.contains('card-wave')) return
+  const selfSoda = attached.get(root)
+  if (selfSoda) {
+    attached.delete(root)
+    selfSoda.destroy()
+  }
+  if (root.childElementCount === 0 || live.size === 0) return
+  for (const el of root.querySelectorAll<HTMLElement>(SELECTOR)) {
     const soda = attached.get(el)
     if (!soda) continue
     attached.delete(el)

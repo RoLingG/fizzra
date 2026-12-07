@@ -133,47 +133,46 @@ a:hover {
 }
 
 .reveal {
-  --from: 26px;
+  --from: 20px;
+  --reveal-opacity: 1;
+  --reveal-delay: 0ms;
   opacity: 0;
   transform: translateY(var(--from));
-  transition: opacity 0.45s ease, transform 0.55s var(--ease-out);
-  transition-delay: 0ms;
+  transition: none;
   contain: layout style;
 }
 
 .reveal.is-down {
-  --from: -26px;
+  --from: -20px;
 }
 
 .reveal.revealed {
-  opacity: 1;
+  opacity: var(--reveal-opacity);
   transform: none;
-  transition: opacity 0.7s var(--ease-out), transform 0.75s var(--ease-out);
-  transition-delay: 0ms;
+  transition:
+    opacity 0.45s var(--ease-out) var(--reveal-delay),
+    transform 0.5s var(--ease-out) var(--reveal-delay);
 }
 
-/* transition 必须常驻在基础选择器上，只在 .revealed 里声明的话，
-   restartReveal 移除类的瞬间过渡属性也消失，元素直接跳回隐藏态，动画不会播放。
-   --i 是模板写入的序号，决定错峰顺序。 */
 .reveal .stagger-item {
   --i: 0;
   opacity: 0;
   transform: translateY(10px);
-  transition:
-    opacity 0.35s var(--ease-out),
-    transform 0.4s var(--ease-out);
+  transition: none;
 }
 
 .reveal.revealed .stagger-item {
   opacity: 1;
   transform: none;
-  transition-delay: calc(120ms + var(--i) * 45ms);
+  transition:
+    opacity 0.35s var(--ease-out) calc(120ms + var(--i) * 45ms),
+    transform 0.4s var(--ease-out) calc(120ms + var(--i) * 45ms);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .reveal,
   .reveal.revealed {
-    opacity: 1;
+    opacity: var(--reveal-opacity, 1);
     transform: none;
     transition: none;
   }
@@ -195,15 +194,28 @@ a:hover {
 }
 
 .card {
+  position: relative;
+  isolation: isolate;
   background: var(--surface);
   border: 1px solid var(--card-line);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-sm);
-  transition: box-shadow 0.4s var(--ease-out);
 }
 
-.card:hover {
+.card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
   box-shadow: var(--shadow-lg);
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+  transition: opacity 0.35s var(--ease-out);
+}
+
+.card:hover::after {
+  opacity: 1;
 }
 
 .card-soft {
@@ -217,15 +229,9 @@ a:hover {
   border-radius: var(--r-lg);
 }
 
-/* 卡片海浪，四层由 useCardWave 在指针进入时挂上。
-   位移和透明度走 WAAPI，这里不能加 transition，否则和 JS 动画打架。
-   宿主设 isolation，z-index 0 才会压在卡片背景之上、内容之下。
-   contain 把重绘范围钉在这张卡里，跑动画时不会波及整页。 */
 .card-wave-host {
   position: relative;
   isolation: isolate;
-  overflow: hidden;
-  contain: layout paint;
 }
 
 .card-wave {
@@ -233,26 +239,80 @@ a:hover {
   inset: 0;
   z-index: 0;
   pointer-events: none;
+  overflow: hidden;
+  border-radius: inherit;
+  contain: layout style paint;
 }
 
-.card-wave > span {
+.card-wave-origin {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  translate: -50% -50%;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.card-wave-origin.is-running {
+  will-change: transform;
+}
+
+.card-wave-origin > span {
+  position: absolute;
+  left: 0;
+  top: 0;
   border-radius: 46% 54% 52% 48% / 52% 46% 54% 48%;
   opacity: 0;
   visibility: hidden;
 }
 
-.card-wave > span.is-running {
+.card-wave-origin > span.is-running {
   will-change: transform, opacity;
 }
 
-.card-wave > span:nth-child(1) { background: var(--wave-1); }
-.card-wave > span:nth-child(2) { background: var(--wave-2); }
-.card-wave > span:nth-child(3) { background: var(--wave-3); }
-.card-wave > span:nth-child(4) { background: var(--surface); }
+.card-wave-origin > span:nth-child(1) { background: var(--wave-1); }
+.card-wave-origin > span:nth-child(2) { background: var(--wave-2); }
+.card-wave-origin > span:nth-child(3) { background: var(--wave-3); }
+.card-wave-origin > span:nth-child(4) { background: var(--surface); }
+
+.card-wave-bubbles {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.card-wave-bubbles > i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 6px;
+  height: 6px;
+  display: block;
+  border-radius: 50%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.card-wave-bubbles > i.b-hollow {
+  border: 1px solid var(--bubble-stroke);
+  background: var(--bubble-fill);
+}
+
+.card-wave-bubbles > i.b-hollow::after {
+  content: '';
+  position: absolute;
+  top: 18%;
+  left: 22%;
+  width: 28%;
+  height: 28%;
+  border-radius: 50%;
+  background: var(--bubble-glint);
+}
+
+.card-wave-bubbles > i.b-dot {
+  background: var(--bubble-dot);
+}
 
 .card-wave-host > *:not(.card-wave) {
   position: relative;
@@ -631,8 +691,16 @@ a:hover {
   background: transparent;
 }
 
-.el-table .cell {
-  transition: padding 0.45s var(--ease-out);
+.el-table--enable-row-transition .el-table__body td.el-table__cell {
+  transition: none;
+}
+
+.el-table tbody tr {
+  transform: translateZ(0);
+}
+
+.el-table tbody .cell {
+  transition: transform 0.22s var(--ease-out);
 }
 
 .el-table tbody tr td.el-table__cell {
@@ -640,28 +708,33 @@ a:hover {
   border-bottom: 1px solid var(--border);
   box-shadow: none;
   font-size: 13.5px;
-  transition: box-shadow 0.25s var(--ease-out);
+}
+
+.el-table tbody tr td.el-table__cell:last-child .cell {
+  margin-right: 5px;
 }
 
 .el-table tbody tr:hover td.el-table__cell {
-  box-shadow: 0 1px 0 var(--border), 0 -1px 0 var(--border);
+  background: var(--surface-soft);
+  box-shadow: inset 0 1px 0 var(--border), inset 0 -1px 0 var(--border);
 }
 
 .el-table tbody tr:hover td.el-table__cell:first-child {
-  box-shadow: inset 2px 0 0 var(--text), 0 1px 0 var(--border), 0 -1px 0 var(--border);
+  box-shadow: inset 2px 0 0 var(--text), inset 0 1px 0 var(--border), inset 0 -1px 0 var(--border);
 }
 
-.el-table tbody tr:hover .cell {
-  padding-left: 14px;
-  padding-right: 2px;
+.el-table tbody tr:hover:not(.is-drag-source) .cell {
+  transform: translateX(5px);
 }
 
-.table-card.el-table tbody tr:hover td.el-table__cell:first-child .cell {
-  padding-left: 28px;
-}
-
-.table-card.el-table tbody tr:hover td.el-table__cell:last-child .cell {
-  padding-right: 16px;
+@media (prefers-reduced-motion: reduce) {
+  .card::after,
+  .el-table tbody .cell {
+    transition: none;
+  }
+  .el-table tbody tr:hover .cell {
+    transform: none;
+  }
 }
 
 .el-table tbody tr:last-child td.el-table__cell {
@@ -689,6 +762,7 @@ a:hover {
   box-shadow: var(--shadow-sm);
   padding: var(--s-sm) 0;
   overflow: hidden;
+  contain: layout style;
 }
 
 /* 首末列内容往里缩，面板边缘才不会贴着文字。
@@ -699,12 +773,23 @@ a:hover {
   padding-left: 22px;
 }
 
-.table-card.el-table th.el-table__cell:last-child .cell,
-.table-card.el-table td.el-table__cell:last-child .cell {
+.table-card.el-table th.el-table__cell:last-child .cell {
   padding-right: 22px;
 }
 
+.table-card.el-table td.el-table__cell:last-child .cell {
+  padding-right: 17px;
+}
+
 .table-card.el-table .el-table__inner-wrapper::before {
+  display: none;
+}
+
+.el-table.is-scrolling-none .el-scrollbar__wrap {
+  overflow-x: hidden;
+}
+
+.el-table.is-scrolling-none .el-scrollbar__bar.is-horizontal {
   display: none;
 }
 

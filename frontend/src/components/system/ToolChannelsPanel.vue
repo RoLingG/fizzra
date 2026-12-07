@@ -66,7 +66,7 @@ defineExpose({ clearInput })
 </script>
 
 <template>
-  <section id="tool-channels" class="card panel" v-reveal>
+  <section id="tool-channels" class="card panel no-card-wave" v-reveal>
     <h2 class="section-title">{{ t('system.channelsHeading') }}</h2>
     <p class="muted sub">{{ t('system.channelsIntro') }}</p>
 

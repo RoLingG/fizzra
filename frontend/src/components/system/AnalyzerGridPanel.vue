@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 系统页分析器卡片网格：展示就绪状态、分类、依赖工具与已启用配置项计数
+// 系统页分析器卡片网格：各分析器作为独立卡片按行渐现，展示就绪状态、分类、依赖工具与配置计数
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -41,28 +41,32 @@ function configuredCount(analyzer: AnalyzerReadiness): number {
 </script>
 
 <template>
-  <section class="card panel" v-reveal>
-    <h2 class="section-title">
-      {{ t('system.analyzersHeading') }}
-      <span class="muted count">
-        {{
-          projectLocalCount > 0
-            ? t('system.readyOfWithProjectLocal', {
-                ready: globalReadyCount,
-                projectLocal: projectLocalCount,
-                total: analyzers.length,
-              })
-            : t('system.readyOf', { ready: globalReadyCount, total: analyzers.length })
-        }}
-      </span>
-    </h2>
+  <section class="analyzer-section">
+    <div class="analyzer-section-head" v-reveal>
+      <h2 class="section-title">
+        {{ t('system.analyzersHeading') }}
+        <span class="muted count">
+          {{
+            projectLocalCount > 0
+              ? t('system.readyOfWithProjectLocal', {
+                  ready: globalReadyCount,
+                  projectLocal: projectLocalCount,
+                  total: analyzers.length,
+                })
+              : t('system.readyOf', { ready: globalReadyCount, total: analyzers.length })
+          }}
+        </span>
+      </h2>
+    </div>
 
     <div class="analyzer-grid">
       <article
-        v-for="analyzer in localizedAnalyzers"
+        v-for="(analyzer, idx) in localizedAnalyzers"
         :key="analyzer.name"
-        class="analyzer"
+        v-reveal
+        class="card analyzer"
         :class="{ disabled: !analyzer.ready }"
+        :style="{ '--reveal-delay': `${(idx % 3) * 35}ms` }"
       >
         <div class="analyzer-head">
           <span class="analyzer-title">
@@ -116,12 +120,15 @@ function configuredCount(analyzer: AnalyzerReadiness): number {
 </template>
 
 <style scoped>
-.panel {
-  padding: var(--s-lg);
+.analyzer-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-sm);
+  padding: var(--s-xs) 0;
 }
 
-.panel > .section-title {
-  margin-bottom: var(--s-sm);
+.analyzer-section-head {
+  padding: 0 2px;
 }
 
 .count {
@@ -137,17 +144,14 @@ function configuredCount(analyzer: AnalyzerReadiness): number {
 }
 
 .analyzer {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
   padding: var(--s-sm) var(--s-md);
   display: flex;
   flex-direction: column;
   gap: 7px;
-  background: var(--surface);
 }
 
 .analyzer.disabled {
-  opacity: 0.62;
+  --reveal-opacity: 0.62;
 }
 
 .analyzer-head {

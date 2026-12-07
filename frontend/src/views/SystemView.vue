@@ -239,7 +239,7 @@ onMounted(async () => {
         </el-form>
       </section>
 
-      <section class="card panel" v-reveal>
+      <section class="card panel no-card-wave" v-reveal>
         <h2 class="section-title">{{ t('system.cacheHeading') }}</h2>
         <p class="muted sub">{{ t('system.cacheIntro') }}</p>
 

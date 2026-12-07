@@ -778,7 +778,7 @@ onBeforeUnmount(cleanupDragSession)
         :empty-text="t('projectsView.empty')"
         @sort-change="onSortChange"
       >
-        <el-table-column width="42" align="center" class-name="left-slot-col">
+        <el-table-column width="40" align="center" class-name="left-slot-col">
           <template #header>
             <el-checkbox
               v-if="bulkMode"
@@ -822,7 +822,7 @@ onBeforeUnmount(cleanupDragSession)
         <el-table-column
           :label="t('projectsView.colName')"
           prop="name"
-          min-width="180"
+          min-width="150"
           sortable="custom"
         >
           <template #default="{ row }">
@@ -841,7 +841,7 @@ onBeforeUnmount(cleanupDragSession)
         <el-table-column
           :label="t('projectsView.colLanguage')"
           prop="language"
-          min-width="108"
+          min-width="96"
           align="center"
           sortable="custom"
         >
@@ -855,7 +855,7 @@ onBeforeUnmount(cleanupDragSession)
         <el-table-column
           :label="t('projectsView.colSource')"
           prop="source"
-          min-width="160"
+          min-width="140"
           sortable="custom"
         >
           <template #default="{ row }">
@@ -868,7 +868,7 @@ onBeforeUnmount(cleanupDragSession)
         <el-table-column
           :label="t('projectsView.colScore')"
           prop="score"
-          min-width="96"
+          min-width="84"
           align="center"
           sortable="custom"
         >
@@ -883,7 +883,7 @@ onBeforeUnmount(cleanupDragSession)
         <el-table-column
           :label="t('projectsView.colGate')"
           prop="gate"
-          min-width="100"
+          min-width="84"
           align="center"
           sortable="custom"
         >
@@ -911,7 +911,7 @@ onBeforeUnmount(cleanupDragSession)
         <el-table-column
           :label="t('projectsView.colIssues')"
           prop="issues"
-          min-width="100"
+          min-width="84"
           align="center"
           sortable="custom"
         >
@@ -924,7 +924,7 @@ onBeforeUnmount(cleanupDragSession)
         <el-table-column
           :label="t('projectsView.colLastScan')"
           prop="lastScan"
-          min-width="110"
+          min-width="104"
           align="center"
           sortable="custom"
         >
@@ -1148,10 +1148,6 @@ onBeforeUnmount(cleanupDragSession)
   color: var(--text-soft);
   opacity: 0.35;
   cursor: grab;
-  transition:
-    opacity 0.15s var(--ease-out),
-    color 0.15s var(--ease-out),
-    background 0.15s var(--ease-out);
 }
 
 .drag-handle svg {
@@ -1366,8 +1362,8 @@ onBeforeUnmount(cleanupDragSession)
   padding-left: 20px;
 }
 
-:deep(.el-table th.left-slot-col .cell),
-:deep(.el-table td.left-slot-col .cell) {
+:deep(.table-card.el-table th.el-table__cell.left-slot-col .cell),
+:deep(.table-card.el-table td.el-table__cell.left-slot-col .cell) {
   padding: 0 6px;
 }
 

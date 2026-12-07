@@ -1,23 +1,10 @@
 /*
- * 卡片海浪：移植自 demo/ui-redesign 终版的悬停动效。
+ * 卡片海浪悬停动效。
  *
- * 三层深浅不同的灰圆从指针处涌出，第四层是卡片自身的底色，从同一个圆心追上
- * 并把前三层盖掉，浪退去，卡片回到原本的样子。指针每进入一次卡片播放一轮，
- * 离开再进来会重新播放。
- *
- * 之所以不用 CSS 过渡：四层需要各自的延迟、各自的最终半径，还要在相邻卡片间
- * 共用同一个"水面"计时。motion-v 的 `animate`（底层是 WAAPI）三样都能做，
- * 不必自己维护 rAF 循环。
- *
- * 之所以把"水面"放在模块级变量而不是组件内的 composable：它是整页共享的。
- * 指针沿一行卡片移动时应该读作一条连续的浪，所以下一张卡接续上一张的进度，
- * 而不是从零开始。这份状态没法留在某个组件里。
+ * 三层深浅不同的灰圆从指针处涌出，第四层以卡片底色收口并留出柔和环缘。
+ * 指针在卡片内移动时水波持续跟随，并沿前进方向两侧弧缘剥离少量水泡；
+ * 离开卡片后在冷却窗口内再进入任意卡片直接接续进度，超时后重新起浪。
  */
-import { animate } from 'motion-v'
-
-/* motion-v 从 framer-motion/dom 转出了 `animate`，但没有转出它的返回类型
- * 直接依赖 motion-dom 会把版本钉在一个内部包上，这里用 ReturnType 取同一个类型 */
-type Playback = ReturnType<typeof animate>
 
 export interface WaveLayer {
   /** 这一层开始扩张前的等待秒数 */
@@ -28,11 +15,6 @@ export interface WaveLayer {
   rotate: number
 }
 
-/* 四层几乎同时起跑（间隔 120ms），速度略有差异
- * 结果是三四圈大小相近的环互相追逐，像涟漪，而不是一块灰忽然铺满卡片。
- * 最后一层是卡片底色，用时最短，在最后一段追上并把灰环盖平。
- *
- * 差异必须小但非零：完全同速会得到完美同心圆，也就是一整块纯色。 */
 export const WAVE_SPECS: WaveLayer[] = [
   { delay: 0, duration: 2.25, rotate: 16 },
   { delay: 0.12, duration: 2.2, rotate: -13 },
@@ -42,58 +24,97 @@ export const WAVE_SPECS: WaveLayer[] = [
 
 export const WAVE_LAYERS = WAVE_SPECS.length
 
-/* 最终直径 = 卡片短边 × 这个系数。这是绝对值而不是下限
- * 圆的边缘允许露出在卡片里，正是这点让它读起来像波浪。
- * 若按"盖住远角"来确定尺寸，每张卡都会变成一大块看不出形状的圆。 */
+/** 外层海浪最终直径与卡片短边的比例系数 */
 export const WAVE_DIAMETER = 2.0
 
-/* 一轮浪在最长那层走完 85% 之前算作"仍然可见"
- * 之后半径已到最终尺寸的九成，圆大半在卡片之外。过了这个点再共享进度，
- * 新卡的各层会全部呈已完成状态，等于没有动画。 */
-const VISIBLE_SHARE = 0.85
+/** 顶层卡底色遮罩的最终比例，略小于外层以保留柔和环缘 */
+const WAVE_INNER_DIAMETER = 1.92
 
-const LONGEST = Math.max(...WAVE_SPECS.map((s) => s.delay + s.duration))
-export const WAVE_SHARE_MS = LONGEST * VISIBLE_SHARE * 1000
+/** 离开卡片后可无缝续播当前水波进度的冷却窗口（毫秒） */
+export const WAVE_GRACE_MS = 1200
 
-/** 与 demo 的 cubic-bezier(.16,.84,.24,1) 同一族 */
-const EASE = [0.16, 0.84, 0.24, 1] as const
+const LONGEST_SEC = Math.max(...WAVE_SPECS.map((s) => s.delay + s.duration))
+export const WAVE_SHARE_MS = WAVE_GRACE_MS
 
-/** 上面这条缓动在 0→1 区间几乎等同 easeOutExpo
- *  接续一轮浪时用它反推某一层此刻应处的半径 */
+const WAVE_EASING = 'cubic-bezier(0.16, 0.84, 0.24, 1)'
+const BUBBLE_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
+const BUBBLE_BASE_SIZE = 6
+const BUBBLE_POOL_SIZE = 8
+const BUBBLE_MIN_SPACING = 16
+const BUBBLE_MIN_GAP_MS = 48
+
+/** 估算缓动曲线在进度 t 处的当前比例，用于计算水波当前半径与续播起点 */
 function easeOutExpo(t: number): number {
   return t >= 1 ? 1 : 1 - Math.pow(2, -10 * t)
 }
 
+/** 返回第 index 层海浪的最终缩放比例 */
+function finalScaleFor(index: number): number {
+  return index === WAVE_SPECS.length - 1 ? WAVE_INNER_DIAMETER : WAVE_DIAMETER
+}
+
+/** 估算当前时刻最外层海浪的缩放比例 */
+function currentOuterScale(now: number): number {
+  if (!waterStartedAt) return WAVE_DIAMETER
+  const elapsedSec = Math.max(0, (now - waterStartedAt) / 1000)
+  const progress = Math.min(1, elapsedSec / WAVE_SPECS[0].duration)
+  return 0.03 + (WAVE_DIAMETER - 0.03) * easeOutExpo(progress)
+}
+
+interface BubbleSlot {
+  el: HTMLElement
+  anim: Animation | null
+}
+
 interface WaveBox {
   el: HTMLDivElement
+  origin: HTMLDivElement
   layers: HTMLSpanElement[]
-  runs: Playback[]
+  bubbles: BubbleSlot[]
+  bubbleCursor: number
+  runs: Animation[]
   played: boolean
-  /* 这一轮跑完后摘掉 will-change 的计时器，0 表示没有在排 */
+  lastSize: number
+  lastX: number
+  lastY: number
+  lastBubbleX: number
+  lastBubbleY: number
+  lastBubbleTime: number
   settleTimer: number
 }
 
 const boxes = new WeakMap<HTMLElement, WaveBox>()
 
-/* 当前"水面"：这一轮浪开始的时间，整页只有一个
- * 下一张卡只在 WAVE_SHARE_MS 之内读它，超出则重新起浪 */
 let waterStartedAt = 0
+let waterLeftAt = 0
 
 const reducedMotion =
   typeof window !== 'undefined' && window.matchMedia
     ? window.matchMedia('(prefers-reduced-motion: reduce)')
     : null
 
+/** 读取卡片上已挂载的海浪状态对象 */
 export function getWaveBox(card: HTMLElement): WaveBox | undefined {
   return boxes.get(card)
 }
 
-function stopAll(box: WaveBox) {
+/** 更新海浪圆心在卡片内的相对坐标 */
+function moveOrigin(box: WaveBox, x: number, y: number): void {
+  const rx = Math.round(x * 2) / 2
+  const ry = Math.round(y * 2) / 2
+  if (rx === box.lastX && ry === box.lastY) return
+  box.lastX = rx
+  box.lastY = ry
+  box.origin.style.transform = `translate3d(${rx}px, ${ry}px, 0)`
+}
+
+/** 取消卡片上所有运行中的海浪扩散动画 */
+function stopWaveRuns(box: WaveBox): void {
   for (const run of box.runs) {
     try {
-      run.stop()
+      run.cancel()
     } catch {
-      /* 已经结束 */
+      // 动画已结束或已回收
     }
   }
   box.runs = []
@@ -104,122 +125,317 @@ function stopAll(box: WaveBox) {
   for (const layer of box.layers) layer.classList.remove('is-running')
 }
 
-/* 一轮浪走完之后摘掉 will-change。
- *
- * 这个属性让浏览器为每个层单独建一张合成层，静态挂着会一直占显卡内存；
- * 只在动画期间存在的收益是一样的。留一点余量再摘，避免最后一帧掉回 CPU 合成 */
-function scheduleSettle(box: WaveBox) {
+/** 预约本轮扩散结束后的收尾：落定四层终态样式并释放动画实例 */
+function scheduleSettle(box: WaveBox, waitMs: number): void {
   if (box.settleTimer) clearTimeout(box.settleTimer)
   box.settleTimer = window.setTimeout(() => {
     box.settleTimer = 0
-    for (const layer of box.layers) layer.classList.remove('is-running')
-  }, LONGEST * 1000 + 200)
+    WAVE_SPECS.forEach((spec, i) => {
+      const layer = box.layers[i]
+      layer.style.transform = `scale(${finalScaleFor(i)}) rotate(${spec.rotate}deg)`
+      layer.style.opacity = '1'
+      layer.classList.remove('is-running')
+    })
+    for (const run of box.runs) {
+      try {
+        run.cancel()
+      } catch {
+        // 动画已结束
+      }
+    }
+    box.runs = []
+  }, waitMs)
 }
 
-function hide(box: WaveBox) {
-  stopAll(box)
+/** 停止动画并隐藏四层海浪 */
+function hide(box: WaveBox): void {
+  stopWaveRuns(box)
+  box.origin.classList.remove('is-running')
   for (const layer of box.layers) {
     layer.style.visibility = 'hidden'
     layer.style.opacity = '0'
+    layer.style.transform = ''
   }
 }
 
-/**
- * 给一张卡片挂上四层海浪。
- * 可以重复调用：每个元素只创建一次容器，重渲染后继续复用。
- */
+/** 从固定对象池中轮转取出下一个气泡槽位 */
+function nextBubbleSlot(box: WaveBox): BubbleSlot {
+  const slot = box.bubbles[box.bubbleCursor]
+  box.bubbleCursor = (box.bubbleCursor + 1) % box.bubbles.length
+  if (slot.anim) {
+    try {
+      slot.anim.cancel()
+    } catch {
+      // 动画已结束
+    }
+    slot.anim = null
+  }
+  return slot
+}
+
+/** 在当前水波可见弧缘的前进肩部采样一个落点，超出卡片边界时返回 null */
+function pickBowRimPoint(
+  ox: number,
+  oy: number,
+  radius: number,
+  rectW: number,
+  rectH: number,
+  moveAngle: number,
+): { x: number; y: number; angle: number } | null {
+  const pad = 8
+  for (let attempt = 0; attempt < 14; attempt++) {
+    let angle: number
+    if (attempt < 8) {
+      const side = Math.random() < 0.5 ? 1 : -1
+      angle = moveAngle + side * (0.45 + Math.random() * 1.15)
+    } else {
+      angle = Math.random() * Math.PI * 2
+    }
+    const r = radius * (0.95 + Math.random() * 0.06)
+    const px = ox + Math.cos(angle) * r
+    const py = oy + Math.sin(angle) * r
+    if (px >= pad && px <= rectW - pad && py >= pad && py <= rectH - pad) {
+      return { x: px, y: py, angle }
+    }
+  }
+  return null
+}
+
+/** 按位移与时间节流在弧缘发射一颗切向滑离水泡 */
+function maybeSpawnRimBubble(
+  box: WaveBox,
+  x: number,
+  y: number,
+  rect: DOMRect,
+): void {
+  const dx = x - box.lastBubbleX
+  const dy = y - box.lastBubbleY
+  const dist = Math.hypot(dx, dy)
+  const now = performance.now()
+  if (dist < BUBBLE_MIN_SPACING || now - box.lastBubbleTime < BUBBLE_MIN_GAP_MS) return
+
+  const radius = box.lastSize * 0.5 * currentOuterScale(now)
+  if (radius < 18) return
+
+  const moveAngle = Math.atan2(dy, dx)
+  const hit = pickBowRimPoint(x, y, radius, rect.width, rect.height, moveAngle)
+  if (!hit) return
+
+  box.lastBubbleX = x
+  box.lastBubbleY = y
+  box.lastBubbleTime = now
+
+  const slot = nextBubbleSlot(box)
+  const el = slot.el
+  if (typeof el.animate !== 'function') return
+
+  const hollow = Math.random() < 0.72
+  const size = hollow ? 3.8 + Math.random() * 2.5 : 2.4 + Math.random() * 1.4
+  const scaleRatio = size / BUBBLE_BASE_SIZE
+  el.className = hollow ? 'b-hollow' : 'b-dot'
+
+  const invDist = dist > 0.01 ? 1 / dist : 0
+  const backX = -dx * invDist
+  const backY = -dy * invDist
+  const outX = Math.cos(hit.angle)
+  const outY = Math.sin(hit.angle)
+  const boost = Math.min(1.6, Math.max(0.7, dist / 28))
+
+  const sx = hit.x - BUBBLE_BASE_SIZE / 2
+  const sy = hit.y - BUBBLE_BASE_SIZE / 2
+  const driftX = backX * (16 + Math.random() * 14) * boost + outX * (6 + Math.random() * 6)
+  const driftY = backY * (14 + Math.random() * 12) * boost + outY * (5 + Math.random() * 5) - 6
+
+  slot.anim = el.animate(
+    [
+      {
+        transform: `translate3d(${sx}px, ${sy}px, 0) scale(${(0.35 * scaleRatio).toFixed(3)})`,
+        opacity: 0,
+      },
+      {
+        transform: `translate3d(${sx + driftX * 0.32}px, ${sy + driftY * 0.32}px, 0) scale(${(1.05 * scaleRatio).toFixed(3)})`,
+        opacity: hollow ? 0.88 : 0.65,
+        offset: 0.22,
+      },
+      {
+        transform: `translate3d(${sx + driftX}px, ${sy + driftY}px, 0) scale(${(0.55 * scaleRatio).toFixed(3)})`,
+        opacity: 0,
+      },
+    ],
+    {
+      duration: 620 + Math.random() * 240,
+      easing: BUBBLE_EASING,
+      fill: 'none',
+    },
+  )
+}
+
+/** 给卡片挂载四层海浪与池化气泡容器，重复调用为空操作 */
 export function attachWave(card: HTMLElement): void {
   if (boxes.has(card)) return
 
   const el = document.createElement('div')
   el.className = 'card-wave'
   el.setAttribute('aria-hidden', 'true')
+
+  const origin = document.createElement('div')
+  origin.className = 'card-wave-origin'
+  el.appendChild(origin)
+
   const layers: HTMLSpanElement[] = []
   for (let i = 0; i < WAVE_LAYERS; i++) {
-    el.appendChild(document.createElement('span'))
-    layers.push(el.lastElementChild as HTMLSpanElement)
+    const span = document.createElement('span')
+    origin.appendChild(span)
+    layers.push(span)
   }
+
+  const bubbleLayer = document.createElement('div')
+  bubbleLayer.className = 'card-wave-bubbles'
+  const bubbles: BubbleSlot[] = []
+  for (let i = 0; i < BUBBLE_POOL_SIZE; i++) {
+    const item = document.createElement('i')
+    bubbleLayer.appendChild(item)
+    bubbles.push({ el: item, anim: null })
+  }
+  el.appendChild(bubbleLayer)
   card.prepend(el)
 
-  boxes.set(card, { el, layers, runs: [], played: false, settleTimer: 0 })
+  boxes.set(card, {
+    el,
+    origin,
+    layers,
+    bubbles,
+    bubbleCursor: 0,
+    runs: [],
+    played: false,
+    lastSize: 0,
+    lastX: Number.NaN,
+    lastY: Number.NaN,
+    lastBubbleX: 0,
+    lastBubbleY: 0,
+    lastBubbleTime: 0,
+    settleTimer: 0,
+  })
 }
 
-/**
- * 在 `event`（卡片内的一个指针位置）处播放一轮浪。
- * 用户偏好减少动效时直接返回，此时由 main.css 的 `.card:hover` 浅色高亮作为降级。
- */
-export function playWave(card: HTMLElement, event: { clientX: number; clientY: number }): void {
+/** 在指定指针位置播放或续接卡片海浪 */
+export function playWave(
+  card: HTMLElement,
+  event: { clientX: number; clientY: number },
+  knownRect?: DOMRect,
+): void {
   const box = boxes.get(card)
   if (!box || reducedMotion?.matches) return
   if (box.played) return
 
-  const rect = card.getBoundingClientRect()
-  /* 隐藏标签页里的卡片量出来是 0×0，照常播放等于白建四层、白跑一轮动画。
-   * 太扁的元素（表格行、提示条）也不播：浪在里面一闪而过，观感像抖动 */
+  const rect = knownRect ?? card.getBoundingClientRect()
   if (rect.width < 80 || rect.height < 80) return
   box.played = true
 
   const x = event.clientX - rect.left
   const y = event.clientY - rect.top
-  const shortSide = Math.min(rect.width, rect.height)
+  const shortSide = Math.round(Math.min(rect.width, rect.height))
 
-  for (const layer of box.layers) {
-    layer.style.width = `${shortSide}px`
-    layer.style.height = `${shortSide}px`
-    layer.style.left = `${x}px`
-    layer.style.top = `${y}px`
+  if (shortSide !== box.lastSize) {
+    const sizePx = `${shortSide}px`
+    const halfPx = `${-shortSide / 2}px`
+    for (const layer of box.layers) {
+      layer.style.width = sizePx
+      layer.style.height = sizePx
+      layer.style.marginLeft = halfPx
+      layer.style.marginTop = halfPx
+    }
+    box.lastSize = shortSide
   }
 
   const now = performance.now()
-  const inherited = waterStartedAt && now - waterStartedAt < WAVE_SHARE_MS ? now - waterStartedAt : 0
-  if (!inherited) waterStartedAt = now
+  box.lastBubbleX = x
+  box.lastBubbleY = y
+  box.lastBubbleTime = now
+  moveOrigin(box, x, y)
 
-  stopAll(box)
-  const total = LONGEST * VISIBLE_SHARE * 1000
+  const withinGrace =
+    waterStartedAt > 0 && (waterLeftAt === 0 || now - waterLeftAt <= WAVE_GRACE_MS)
+  if (!withinGrace) waterStartedAt = now
+  waterLeftAt = 0
 
-  /* will-change 只在动画期间挂上，跑完由 scheduleSettle 摘掉 */
+  const skippedSec = Math.max(0, (now - waterStartedAt) / 1000)
+  stopWaveRuns(box)
+  box.origin.classList.add('is-running')
+
+  if (skippedSec >= LONGEST_SEC) {
+    WAVE_SPECS.forEach((spec, i) => {
+      const layer = box.layers[i]
+      layer.style.visibility = 'visible'
+      layer.style.transform = `scale(${finalScaleFor(i)}) rotate(${spec.rotate}deg)`
+      layer.style.opacity = '1'
+    })
+    return
+  }
+
   for (const layer of box.layers) layer.classList.add('is-running')
-  scheduleSettle(box)
+
+  let maxRemainingMs = 0
 
   WAVE_SPECS.forEach((spec, i) => {
     const layer = box.layers[i]
+    const targetScale = finalScaleFor(i)
     layer.style.visibility = 'visible'
 
-    const skipped = Math.min(inherited, total) / 1000
-    const local = skipped - spec.delay
-    const done = local >= spec.duration
-
-    if (done) {
-      layer.style.transform = `scale(${WAVE_DIAMETER}) rotate(${spec.rotate}deg)`
+    const local = skippedSec - spec.delay
+    if (local >= spec.duration) {
+      layer.style.transform = `scale(${targetScale}) rotate(${spec.rotate}deg)`
       layer.style.opacity = '1'
+      layer.classList.remove('is-running')
       return
     }
 
-    // 接续一轮浪时从上一张卡已经走到的半径开始，而不是从零
-    // 否则每跨一张卡，圆都会从头重长一遍
     const from =
-      local > 0 ? 0.03 + (WAVE_DIAMETER - 0.03) * easeOutExpo(local / spec.duration) : 0.03
+      local > 0 ? 0.03 + (targetScale - 0.03) * easeOutExpo(local / spec.duration) : 0.03
+    const durationMs = Math.max(16, (spec.duration - Math.max(0, local)) * 1000)
+    const delayMs = Math.max(0, (spec.delay - skippedSec) * 1000)
+    const endMs = delayMs + durationMs
+    if (endMs > maxRemainingMs) maxRemainingMs = endMs
 
-    box.runs.push(
-      animate(
-        layer,
-        { scale: [from, WAVE_DIAMETER], rotate: [0, spec.rotate] },
-        {
-          duration: spec.duration - Math.max(0, local),
-          delay: Math.max(0, spec.delay * 1000 - skipped * 1000) / 1000,
-          ease: EASE,
-        },
-      ),
-      animate(layer, { opacity: [0, 1] }, { duration: 0.22 }),
-    )
+    if (typeof layer.animate === 'function') {
+      const startOpacity = local > 0.15 ? 1 : 0
+      const keyframes: Keyframe[] =
+        startOpacity === 1
+          ? [
+              { transform: `scale(${from}) rotate(0deg)`, opacity: 1 },
+              { transform: `scale(${targetScale}) rotate(${spec.rotate}deg)`, opacity: 1 },
+            ]
+          : [
+              { transform: `scale(${from}) rotate(0deg)`, opacity: 0 },
+              {
+                transform: `scale(${from + (targetScale - from) * 0.25}) rotate(${(spec.rotate * 0.15).toFixed(2)}deg)`,
+                opacity: 1,
+                offset: Math.min(0.2, 200 / durationMs),
+              },
+              { transform: `scale(${targetScale}) rotate(${spec.rotate}deg)`, opacity: 1 },
+            ]
+      box.runs.push(
+        layer.animate(keyframes, {
+          duration: durationMs,
+          delay: delayMs,
+          easing: WAVE_EASING,
+          fill: 'both',
+        }),
+      )
+    } else {
+      layer.style.transform = `scale(${targetScale}) rotate(${spec.rotate}deg)`
+      layer.style.opacity = '1'
+    }
   })
+
+  if (maxRemainingMs > 0) {
+    scheduleSettle(box, maxRemainingMs + 140)
+  } else {
+    for (const layer of box.layers) layer.classList.remove('is-running')
+  }
 }
 
-/**
- * 指针离开这张卡：清掉"已播放"标记并隐藏四层圆。
- * 只在离开时调用，悬停期间不动它——悬停中清掉的话，指针一经过子元素
- * 就会把整轮浪重新播一遍。
- */
+/** 指针离开卡片时重置播放标记并隐藏海浪 */
 export function settleWave(card: HTMLElement): void {
   const box = boxes.get(card)
   if (!box) return
@@ -227,37 +443,25 @@ export function settleWave(card: HTMLElement): void {
   hide(box)
 }
 
-/** 指针进入时播放，离开时收起 */
+/** 指针进入卡片时触发海浪 */
 export function onWaveEnter(card: HTMLElement, event: PointerEvent): void {
   playWave(card, event)
 }
 
+/** 指针离开卡片时收起海浪 */
 export function onWaveLeave(card: HTMLElement): void {
   settleWave(card)
 }
 
-/* ---------------------------------------------------------------------------
- * 全局委托
- *
- * 不在每个视图里给卡片打标记（三十多个元素，下一个新页面很容易漏），
- * 而是等指针第一次进入匹配 CARD_SELECTOR 的元素时才挂上四层圆。
- * 整个功能只由 document 上一个监听器负责，异步数据渲染出来的卡片也不需要额外接线。
- *
- * 选择器刻意收得很窄。一轮浪要占用四层合成层，
- * 放在五十像素高的表格行里只会是一闪，观感像抖动，
- * 所以行用的是"抽屉抽出"那套 hover（见 main.css）。
- * ------------------------------------------------------------------------- */
-export const CARD_SELECTOR = '.card'
+export const CARD_SELECTOR = '.card:not(.no-card-wave)'
 
 const attached = new WeakSet<HTMLElement>()
 
-/** 立即挂上四层圆，并在元素整个生命周期内保持挂载 */
-export function ensureWave(card: HTMLElement): void {
+/** 确保目标卡片已挂载海浪容器 */
+export function ensureWave(card: HTMLElement, knownRect?: DOMRect): void {
   if (attached.has(card)) return
 
-  /* 尺寸不够的卡片不挂四层 DOM。这里量的是当前可见性，
-   * 隐藏标签页里的卡片要等它真正显示出来、指针再进入一次才会挂上 */
-  const rect = card.getBoundingClientRect()
+  const rect = knownRect ?? card.getBoundingClientRect()
   if (rect.width < 80 || rect.height < 80) return
 
   attached.add(card)
@@ -266,19 +470,30 @@ export function ensureWave(card: HTMLElement): void {
 }
 
 let installed = false
-
-/* 指针当前所在的卡片。`pointermove` 只在指针位于这张卡上时移动圆心，
- * 否则拖过整个页面时会不断往已经离开的卡片写样式 */
 let hoveredCard: HTMLElement | null = null
-
-/* 指针平移时 pointermove 最多每像素触发一次
- * 合并到一帧只写一次样式，否则快速划过时每层两个属性会累计成上百次写入 */
+let hoveredRect: DOMRect | null = null
 let originFrame = 0
 let pendingOrigin: { card: HTMLElement; clientX: number; clientY: number } | null = null
 
+/** 取消已排队的圆心跟随帧回调 */
+function cancelOriginFrame(): void {
+  if (originFrame) {
+    cancelAnimationFrame(originFrame)
+    originFrame = 0
+  }
+  pendingOrigin = null
+}
+
+/** 安装全局卡片海浪事件委托 */
 export function installCardWaves(): void {
   if (installed || typeof document === 'undefined') return
   installed = true
+
+  const invalidateRect = (): void => {
+    hoveredRect = null
+  }
+  window.addEventListener('scroll', invalidateRect, { passive: true, capture: true })
+  window.addEventListener('resize', invalidateRect, { passive: true })
 
   document.addEventListener(
     'pointerover',
@@ -286,12 +501,13 @@ export function installCardWaves(): void {
       const target = event.target as Element | null
       const card = target?.closest?.(CARD_SELECTOR) as HTMLElement | null
       if (!card) return
-      ensureWave(card)
-      // 进入子元素会再次触发 pointerover
-      // playWave 自己的 `played` 标记会让重复调用变成空操作，不需要重新挂载
       if (card.contains(event.relatedTarget as Node | null)) return
+
+      const rect = card.getBoundingClientRect()
+      ensureWave(card, rect)
       hoveredCard = card
-      playWave(card, event)
+      hoveredRect = rect
+      playWave(card, event, rect)
     },
     { passive: true },
   )
@@ -302,51 +518,48 @@ export function installCardWaves(): void {
       const target = event.target as Element | null
       const card = target?.closest?.(CARD_SELECTOR) as HTMLElement | null
       if (!card || !attached.has(card)) return
-      // 在子元素之间移动不算离开卡片
       if (card.contains(event.relatedTarget as Node | null)) return
-      if (hoveredCard === card) hoveredCard = null
+      if (hoveredCard === card) {
+        hoveredCard = null
+        hoveredRect = null
+        cancelOriginFrame()
+        waterLeftAt = performance.now()
+      }
       settleWave(card)
     },
     { passive: true },
   )
 
-  /* 指针在已经起浪的卡片内移动：换圆心，保半径
-   *
-   * 浪从指针进入卡片的位置长出。没有这个监听器，指针横穿卡片时环会钉在
-   * 最初的进入点上，看起来像"浪不理会鼠标"。这里只改 left/top，
-   * 正在跑的 scale 动画不动，所以环保持当前进度，只是跟着走。 */
   document.addEventListener(
     'pointermove',
     (event) => {
       const card = hoveredCard
-      // 路由切换时卡片整个被卸掉，不会派发 pointerout，hoveredCard 会指向
-      // 已经脱离文档的节点。留着它只会往不可见的元素写样式，这里顺手清掉
       if (!card) return
       if (!card.isConnected) {
         hoveredCard = null
+        hoveredRect = null
+        cancelOriginFrame()
+        waterLeftAt = performance.now()
         return
       }
       const box = boxes.get(card)
       if (!box || reducedMotion?.matches) return
 
-      /* 坐标先攒着，测量和写入都留到 rAF 里做。
-       * 在事件回调里调 getBoundingClientRect 会在有待处理样式时强制同步布局，
-       * 而 rAF 里读、写聚在一起，浏览器只用算一次 */
       pendingOrigin = { card, clientX: event.clientX, clientY: event.clientY }
       if (originFrame) return
       originFrame = requestAnimationFrame(() => {
         originFrame = 0
         const next = pendingOrigin
         pendingOrigin = null
-        // 事件到这一帧之间，指针可能已经离开，或者卡片已随路由切换被替换
-        if (!next || next.card !== hoveredCard || !boxes.has(next.card)) return
-        const rect = next.card.getBoundingClientRect()
-        const left = `${next.clientX - rect.left}px`
-        const top = `${next.clientY - rect.top}px`
-        for (const layer of boxes.get(next.card)!.layers) {
-          layer.style.left = left
-          layer.style.top = top
-        }
+        if (!next || next.card !== hoveredCard) return
+        const currentBox = boxes.get(next.card)
+        if (!currentBox) return
+
+        const rect = hoveredRect ?? (hoveredRect = next.card.getBoundingClientRect())
+        const x = next.clientX - rect.left
+        const y = next.clientY - rect.top
+        moveOrigin(currentBox, x, y)
+        maybeSpawnRimBubble(currentBox, x, y, rect)
       })
     },
     { passive: true },
