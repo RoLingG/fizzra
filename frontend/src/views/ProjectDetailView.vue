@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 项目详情：运行中的扫描优先经共享 SSE 实时刷新，仅在 SSE 未连通时回退低频轮询
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -23,10 +23,18 @@ import { useScanStore } from '@/stores/scan'
 import { restartReveal } from '@/directives/reveal'
 import IssueTable from '@/components/IssueTable.vue'
 import StatTile from '@/components/StatTile.vue'
-import ProjectGateSettingsTab from '@/components/project/ProjectGateSettingsTab.vue'
-import ProjectHistoryTab from '@/components/project/ProjectHistoryTab.vue'
-import ProjectMetricsTab from '@/components/project/ProjectMetricsTab.vue'
-import ProjectOverviewTab from '@/components/project/ProjectOverviewTab.vue'
+const ProjectGateSettingsTab = defineAsyncComponent(
+  () => import('@/components/project/ProjectGateSettingsTab.vue'),
+)
+const ProjectHistoryTab = defineAsyncComponent(
+  () => import('@/components/project/ProjectHistoryTab.vue'),
+)
+const ProjectMetricsTab = defineAsyncComponent(
+  () => import('@/components/project/ProjectMetricsTab.vue'),
+)
+const ProjectOverviewTab = defineAsyncComponent(
+  () => import('@/components/project/ProjectOverviewTab.vue'),
+)
 import ProjectPreflightDialog from '@/components/project/ProjectPreflightDialog.vue'
 
 const props = defineProps<{ id: string }>()
@@ -46,7 +54,22 @@ const preflightOpen = ref(false)
 const preflightItems = ref<BlockedAnalyzer[]>([])
 const overview = ref<ProjectOverview | null>(null)
 const stats = ref<IssueStats | null>(null)
+let statsAnalysisId = ''
 const activeTab = ref('issues')
+
+/** 按需拉取当前分析的统计聚合，仅在概览标签页可见时触发 */
+async function ensureStatsLoaded(analysisId: string | undefined) {
+  if (!analysisId || statsAnalysisId === analysisId) return
+  statsAnalysisId = analysisId
+  try {
+    const result = await analysisApi.stats(analysisId)
+    if (latest.value?.id === analysisId) {
+      stats.value = result
+    }
+  } catch {
+    if (statsAnalysisId === analysisId) statsAnalysisId = ''
+  }
+}
 
 /* 每个标签页的入场容器带 data-tab，切换时按名字取出来重播。
  *
@@ -54,6 +77,9 @@ const activeTab = ref('issues')
  * 只是被 v-show 藏起来。IntersectionObserver 在页面加载时就判定它们进入了视口，
  * 切回某个标签时不会再触发一次入场。这里在切换时手动重播当前可见的那个。 */
 watch(activeTab, async (name) => {
+  if (name === 'overview' && latest.value?.id) {
+    void ensureStatsLoaded(latest.value.id)
+  }
   /* 等 Vue 把新面板的 v-show 应用完，再触发动画。
    *
    * 必须等到面板真的可见。元素处在 display: none 时浏览器不建立过渡，
@@ -146,8 +172,12 @@ async function load(showSpinner = true) {
     overview.value = data
     scanStore.syncProject(props.id, inFlightAnalysis.value)
 
-    if (data.latest) {
-      stats.value = await analysisApi.stats(data.latest.id)
+    if (data.latest?.id !== statsAnalysisId) {
+      stats.value = null
+      statsAnalysisId = ''
+    }
+    if (activeTab.value === 'overview' && data.latest) {
+      void ensureStatsLoaded(data.latest.id)
     }
   } catch (error) {
     reportError(error, t('errors.loadProject'))
@@ -657,7 +687,7 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
             <el-badge v-if="latest?.totalIssues" :value="latest.totalIssues" type="info" class="tab-badge" />
           </template>
           <div data-tab="issues" v-reveal>
-            <section v-if="latest" class="card panel">
+            <section v-if="latest" class="card panel no-card-wave">
               <IssueTable
                 :analysis-id="latest.id"
                 :analyzers="latest.analyzers ?? undefined"
@@ -667,7 +697,7 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
           </div>
         </el-tab-pane>
 
-        <el-tab-pane :label="t('project.tabOverview')" name="overview">
+        <el-tab-pane :label="t('project.tabOverview')" name="overview" lazy>
           <ProjectOverviewTab
             :latest="latest"
             :stats="stats"
@@ -677,11 +707,11 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
           />
         </el-tab-pane>
 
-        <el-tab-pane :label="t('project.tabMetrics')" name="metrics">
+        <el-tab-pane :label="t('project.tabMetrics')" name="metrics" lazy>
           <ProjectMetricsTab :metrics="metrics" />
         </el-tab-pane>
 
-        <el-tab-pane :label="t('project.tabHistory')" name="history">
+        <el-tab-pane :label="t('project.tabHistory')" name="history" lazy>
           <ProjectHistoryTab
             :history="history"
             :exporting-id="exportingId"
@@ -689,7 +719,7 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
           />
         </el-tab-pane>
 
-        <el-tab-pane :label="t('project.tabSettings')" name="settings">
+        <el-tab-pane :label="t('project.tabSettings')" name="settings" lazy>
           <ProjectGateSettingsTab
             :scanning="Boolean(inFlight)"
             :gate="overview?.gate ?? null"

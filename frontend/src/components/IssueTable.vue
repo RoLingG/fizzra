@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 过滤与排序在服务端完成：单次扫描可达数千条，全量下发再本地过滤会拖垮大项目
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -56,8 +56,12 @@ const filtered = computed(
     !(filters.statuses.length === 1 && filters.statuses[0] === 'open'),
 )
 
+let loadSeq = 0
+let resetting = false
+
 async function load() {
   if (!props.analysisId) return
+  const seq = ++loadSeq
   loading.value = true
   try {
     const result = await analysisApi.issues(props.analysisId, {
@@ -72,16 +76,22 @@ async function load() {
       limit: filters.pageSize,
       offset: (filters.page - 1) * filters.pageSize,
     })
+    if (seq !== loadSeq) return
     issues.value = result.issues
     total.value = result.total
   } catch (error) {
-    reportError(error, t('errors.loadIssues'))
+    if (seq === loadSeq) reportError(error, t('errors.loadIssues'))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
+// 搜索防抖
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+
 function resetFilters() {
+  clearTimeout(searchTimer)
+  resetting = true
   filters.severities = []
   filters.analyzers = []
   filters.rules = []
@@ -90,17 +100,21 @@ function resetFilters() {
   filters.search = ''
   filters.file = ''
   filters.page = 1
+  resetting = false
+  void load()
 }
 
-// 搜索防抖
-let searchTimer: ReturnType<typeof setTimeout> | undefined
 watch(
   () => filters.search,
   () => {
+    if (resetting) return
     clearTimeout(searchTimer)
     searchTimer = setTimeout(() => {
-      filters.page = 1
-      load()
+      if (filters.page !== 1) {
+        filters.page = 1
+      } else {
+        void load()
+      }
     }, 300)
   },
 )
@@ -118,12 +132,13 @@ watch(
     filters.pageSize,
   ],
   () => {
+    if (resetting) return
     // 每页条数变小后，当前页可能已越界，回到第一页
     if ((filters.page - 1) * filters.pageSize >= total.value && filters.page > 1) {
       filters.page = 1
       return
     }
-    load()
+    void load()
   },
   { deep: true },
 )
@@ -131,8 +146,10 @@ watch(
 watch(
   () => props.analysisId,
   () => {
+    detailStats.value = null
+    detailStatsAnalysisId = ''
     filters.page = 1
-    load()
+    void load()
   },
 )
 
@@ -142,16 +159,24 @@ function openDetail(issue: Issue) {
   void loadDetailStats()
 }
 
-/** 抽屉里「同一规则 / 同一文件还有几条」的依据，只统计打开抽屉时取一次 */
+/** 抽屉里「同一规则 / 同一文件还有几条」的依据，同一次分析只拉取一次 */
 const detailStats = ref<IssueStats | null>(null)
+let detailStatsAnalysisId = ''
 
 async function loadDetailStats() {
-  if (!props.analysisId) return
+  const analysisId = props.analysisId
+  if (!analysisId || detailStatsAnalysisId === analysisId) return
+  detailStatsAnalysisId = analysisId
   try {
-    detailStats.value = await analysisApi.stats(props.analysisId)
+    const result = await analysisApi.stats(analysisId)
+    if (props.analysisId === analysisId) {
+      detailStats.value = result
+    }
   } catch {
-    // 聚合信息是辅助，拿不到就不显示，不影响读这一条
-    detailStats.value = null
+    if (detailStatsAnalysisId === analysisId) {
+      detailStatsAnalysisId = ''
+      detailStats.value = null
+    }
   }
 }
 
@@ -247,6 +272,7 @@ async function copyLocation(issue: Issue) {
 }
 
 onMounted(load)
+onBeforeUnmount(() => clearTimeout(searchTimer))
 
 defineExpose({ reload: load })
 </script>
