@@ -126,7 +126,7 @@ const CASES = [
   {
     name: 'theme control present',
     seed: { locale: 'zh', theme: 'dark' },
-    read: (w) => w.document.getElementById('app').innerHTML.includes('el-radio-group'),
+    read: (w) => w.document.getElementById('app').innerHTML.includes('theme-switcher'),
     want: true,
   },
   {

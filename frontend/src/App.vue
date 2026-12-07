@@ -3,14 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
-import { motion } from 'motion-v'
 import en from 'element-plus/es/locale/lang/en'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 
 import { reportError } from '@/api/client'
 import type { AnalyzerReadiness } from '@/api/types'
-import { pageVariants, reduceMotion } from '@/composables/useMotion'
-import { useTheme, type ThemeChoice } from '@/composables/useTheme'
+import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
+import { useTheme } from '@/composables/useTheme'
 import { setLocale, type Locale } from '@/locales'
 import { useSystemStore } from '@/stores/system'
 import { useScanStore } from '@/stores/scan'
@@ -21,12 +20,6 @@ const route = useRoute()
 const router = useRouter()
 
 const { choice: themeChoice, setTheme } = useTheme()
-
-const themeOptions: Array<{ value: ThemeChoice; icon: string; labelKey: string }> = [
-  { value: 'light', icon: 'Sunny', labelKey: 'theme.light' },
-  { value: 'dark', icon: 'Moon', labelKey: 'theme.dark' },
-  { value: 'auto', icon: 'Monitor', labelKey: 'theme.auto' },
-]
 
 const languageOptions: Array<{ value: Locale; label: string }> = [
   { value: 'en', label: 'English' },
@@ -149,26 +142,7 @@ onBeforeUnmount(() => {
           </nav>
 
           <div class="nav-right">
-            <el-radio-group
-              :model-value="themeChoice"
-              size="small"
-              :aria-label="t('theme.label')"
-              @change="setTheme($event as ThemeChoice)"
-            >
-              <el-tooltip
-                v-for="option in themeOptions"
-                :key="option.value"
-                placement="bottom"
-                :content="t(option.labelKey)"
-                :show-after="150"
-                :hide-after="0"
-                :enterable="false"
-              >
-                <el-radio-button :value="option.value" :aria-label="t(option.labelKey)">
-                  <el-icon><component :is="option.icon" /></el-icon>
-                </el-radio-button>
-              </el-tooltip>
-            </el-radio-group>
+            <ThemeSwitcher :model-value="themeChoice" @update:model-value="setTheme" />
 
             <el-select
               :model-value="locale"
@@ -205,24 +179,11 @@ onBeforeUnmount(() => {
       </header>
 
       <main class="page">
-        <!--
-          只做淡入：key 变化时 Vue 换掉整个元素，新页面淡入。
-          位移交给页面内的 v-reveal，避免两层 transform 叠加。
-
-          不用 AnimatePresence：它的 mode="wait" 要等退场动画的完成回调才挂载
-          新页面。那条链路一旦不回调，页面就停在退场态，新内容永远不出现——
-          路由切换不值得押上这种风险，入场动画已足够表达切换。
-        -->
-        <motion.div
-          :key="route.path"
-          :initial="reduceMotion ? false : 'enter'"
-          animate="center"
-          :variants="pageVariants"
-        >
+        <div :key="route.path" class="page-stage">
           <router-view v-slot="{ Component }">
             <component :is="Component" />
           </router-view>
-        </motion.div>
+        </div>
       </main>
 
       <footer class="footer">
@@ -251,22 +212,12 @@ onBeforeUnmount(() => {
   z-index: 20;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0);
+  transition: box-shadow 0.25s var(--ease-out);
 }
 
-/* 吸顶栏下方的柔和阴影，说明见脚本里的 scrolled */
-.topnav::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 -10px;
-  height: 10px;
-  pointer-events: none;
-  background: linear-gradient(to bottom, rgba(0, 0, 0, 0.045), transparent);
-  opacity: 0;
-  transition: opacity 0.25s var(--ease-out);
-}
-
-.shell.is-scrolled .topnav::after {
-  opacity: 1;
+.shell.is-scrolled .topnav {
+  box-shadow: 0 4px 12px -4px rgba(0, 0, 0, 0.08);
 }
 
 .nav-inner {
@@ -364,17 +315,6 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
 }
 
-.nav-right :deep(.el-radio-group) {
-  flex: 0 0 auto;
-}
-
-.nav-right :deep(.el-radio-button__inner) {
-  display: flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 9px;
-}
-
 .lang-select {
   width: 104px;
   flex: 0 0 auto;
@@ -409,6 +349,25 @@ onBeforeUnmount(() => {
   max-width: 1440px;
   margin: 0 auto;
   padding: var(--s-lg) var(--s-lg) var(--s-xxl);
+}
+
+.page-stage {
+  animation: page-fade-in 0.32s var(--ease-out);
+}
+
+@keyframes page-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-stage {
+    animation: none;
+  }
 }
 
 .footer {
@@ -453,4 +412,5 @@ onBeforeUnmount(() => {
   .status-chip {
     display: none;
   }
-}</style>
+}
+</style>
