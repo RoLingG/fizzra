@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 总览页：总分、项目分布与趋势（顶部评分与风险主区委托给 DashboardHero）
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -16,6 +16,8 @@ import SeverityBar from '@/components/SeverityBar.vue'
 
 const TrendChart = defineAsyncComponent(() => import('@/components/TrendChart.vue'))
 
+const SCORE_FALLBACK_MS = 1600
+
 const router = useRouter()
 const { t } = useI18n()
 
@@ -25,6 +27,70 @@ const { minScore } = storeToRefs(systemStore)
 
 const loading = ref(true)
 const projects = ref<ProjectSummary[]>([])
+const chartHost = ref<HTMLElement | null>(null)
+const chartReady = ref(false)
+
+let unmounted = false
+let chartObserver: IntersectionObserver | null = null
+let chartFallbackTimer = 0
+let chartIdleHandle = 0
+let chartIdleByRaf = false
+
+/** 清理趋势图延迟加载的观察器与定时器 */
+function clearChartDeferral() {
+  chartObserver?.disconnect()
+  chartObserver = null
+  if (chartFallbackTimer) {
+    window.clearTimeout(chartFallbackTimer)
+    chartFallbackTimer = 0
+  }
+  if (chartIdleHandle) {
+    if (chartIdleByRaf && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(chartIdleHandle)
+    } else {
+      window.clearTimeout(chartIdleHandle)
+    }
+    chartIdleHandle = 0
+    chartIdleByRaf = false
+  }
+}
+
+/** 触发趋势图挂载并释放延迟调度资源 */
+function enableChart() {
+  if (chartReady.value) return
+  chartReady.value = true
+  clearChartDeferral()
+}
+
+/** 评分环落定后按视口可见性或主线程空闲时机挂载趋势图 */
+function onScoreSettled() {
+  if (unmounted || chartReady.value) return
+  if (chartFallbackTimer) {
+    window.clearTimeout(chartFallbackTimer)
+    chartFallbackTimer = 0
+  }
+  const host = chartHost.value
+  if (!host || typeof IntersectionObserver === 'undefined') {
+    enableChart()
+    return
+  }
+  chartObserver?.disconnect()
+  chartObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((e) => e.isIntersecting)) enableChart()
+    },
+    { rootMargin: '240px 0px' },
+  )
+  chartObserver.observe(host)
+
+  if (typeof window.requestIdleCallback === 'function') {
+    chartIdleByRaf = true
+    chartIdleHandle = window.requestIdleCallback(() => enableChart(), { timeout: 600 })
+  } else {
+    chartIdleByRaf = false
+    chartIdleHandle = window.setTimeout(() => enableChart(), 250)
+  }
+}
 
 onMounted(async () => {
   try {
@@ -34,11 +100,19 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
+  if (!unmounted && projects.value.length && !chartReady.value) {
+    chartFallbackTimer = window.setTimeout(onScoreSettled, SCORE_FALLBACK_MS)
+  }
   try {
     await systemStore.fetch()
   } catch {
     // 门禁线是附加信息，取不到时静默跳过
   }
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
+  clearChartDeferral()
 })
 
 const analysed = computed(() => projects.value.filter((p) => p.latest))
@@ -233,6 +307,7 @@ function openProject(id: string) {
         :critical-projects="criticalProjects"
         @open-project="openProject"
         @open-projects="router.push({ name: 'projects' })"
+        @score-settled="onScoreSettled"
       />
 
       <!-- 严重问题提示：不用整片红底——在黑白页面上那是最重的色块，
@@ -289,15 +364,16 @@ function openProject(id: string) {
         <SeverityBar :counts="totalIssues" legend />
       </section>
 
-      <section class="card section" v-reveal>
+      <section ref="chartHost" class="card section no-card-wave" v-reveal>
         <h2 class="section-title">{{ t('dashboard.sectionScoreHistory') }}</h2>
         <p class="section-sub">{{ t('dashboard.sectionScoreHistorySub') }}</p>
-        <Suspense>
+        <Suspense v-if="chartReady">
           <TrendChart :trend="aggregateTrend" />
           <template #fallback>
             <div class="chart-skeleton" />
           </template>
         </Suspense>
+        <div v-else class="chart-skeleton" />
       </section>
 
       <div class="split">

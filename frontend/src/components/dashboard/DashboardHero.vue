@@ -39,6 +39,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'open-project': [id: string]
   'open-projects': []
+  'score-settled': []
 }>()
 
 const { t } = useI18n()
@@ -86,7 +87,7 @@ const headline = computed(() => {
         </svg>
 
         <!-- 环 + 评级字母 + A–F 刻度：数字滚动、环推进、字母按档位入场 -->
-        <ScoreRing :score="averageScore" :gate="minScore" />
+        <ScoreRing :score="averageScore" :gate="minScore" @settled="emit('score-settled')" />
         <div class="hero-detail">
           <h2 class="hero-heading">{{ headline }}</h2>
           <p class="hero-sub">
@@ -243,7 +244,6 @@ const headline = computed(() => {
   gap: var(--s-md);
   padding: var(--s-md);
   border-radius: var(--r-lg);
-  transition: box-shadow 0.4s var(--ease-out);
 }
 
 .hero-panel {
@@ -604,7 +604,7 @@ const headline = computed(() => {
   box-shadow: var(--shadow-raised);
 }
 
-.hero-card:hover {
+.hero-card::after {
   box-shadow: var(--shadow-raised-hover);
 }
 

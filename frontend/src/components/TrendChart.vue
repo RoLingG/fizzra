@@ -36,6 +36,7 @@ const mixEl = ref<HTMLDivElement | null>(null)
 let scoreChart: echarts.ECharts | null = null
 let mixChart: echarts.ECharts | null = null
 let observer: ResizeObserver | null = null
+let secondChartFrame = 0
 
 const hasTrend = computed(() => props.trend.length > 0)
 
@@ -43,6 +44,23 @@ const { isDark } = useTheme()
 
 // 响应式读取 locale，语言切换时触发重绘
 const { t, severityLabel, formatDate, formatAxisDate } = useFormat()
+
+type VarReader = (name: string, fallback: string) => string
+
+/** 创建单次渲染共享的主题变量读取器 */
+function createVarReader(): VarReader {
+  if (typeof window === 'undefined') return (_name, fallback) => fallback
+  const styles = getComputedStyle(document.documentElement)
+  return (name, fallback) => styles.getPropertyValue(name).trim() || fallback
+}
+
+/** 取消尚未执行的第二张图表延后帧 */
+function cancelSecondChartFrame() {
+  if (secondChartFrame) {
+    cancelAnimationFrame(secondChartFrame)
+    secondChartFrame = 0
+  }
+}
 
 // 等 DOM 稳定后再重建图表
 function rerender() {
@@ -54,34 +72,18 @@ function renderNow() {
   render()
 }
 
-function cssVar(name: string, fallback: string): string {
-  if (typeof window === 'undefined') return fallback
-  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-  return value || fallback
-}
-
-// 把 var(--x) 解析成真实颜色值
-function resolveCssColor(value: string, fallback: string): string {
-  if (typeof window === 'undefined') return fallback
+/** 把 var(--x) 解析成真实颜色值 */
+function resolveCssColor(readVar: VarReader, value: string, fallback: string): string {
   const match = /^var\((--[a-z0-9-]+)\)$/i.exec(value.trim())
   if (!match) return value
-  return cssVar(match[1], fallback)
+  return readVar(match[1], fallback)
 }
 
-function textColor() {
-  return cssVar('--text-muted', '#6a6a6a')
-}
-
-function gridColor() {
-  return cssVar('--border', '#e5e5e5')
-}
-
-function scoreLineColor() {
-  return cssVar('--text', '#0a0a0a')
-}
-
-function buildScoreOption(): echarts.EChartsCoreOption {
+function buildScoreOption(readVar: VarReader): echarts.EChartsCoreOption {
   const points = props.trend
+  const textColor = readVar('--text-muted', '#6a6a6a')
+  const gridColor = readVar('--border', '#e5e5e5')
+  const scoreLineColor = readVar('--text', '#0a0a0a')
 
   return {
     animationDuration: 400,
@@ -109,16 +111,16 @@ function buildScoreOption(): echarts.EChartsCoreOption {
     xAxis: {
       type: 'category',
       data: points.map((p) => formatAxisDate(p.at)),
-      axisLine: { lineStyle: { color: gridColor() } },
-      axisLabel: { color: textColor(), fontSize: 11, hideOverlap: true },
+      axisLine: { lineStyle: { color: gridColor } },
+      axisLabel: { color: textColor, fontSize: 11, hideOverlap: true },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'value',
       min: 0,
       max: 100,
-      splitLine: { lineStyle: { color: gridColor() } },
-      axisLabel: { color: textColor(), fontSize: 11 },
+      splitLine: { lineStyle: { color: gridColor } },
+      axisLabel: { color: textColor, fontSize: 11 },
     },
     series: [
       {
@@ -128,9 +130,9 @@ function buildScoreOption(): echarts.EChartsCoreOption {
         symbol: 'circle',
         symbolSize: 7,
         data: points.map((p) => p.score),
-        lineStyle: { width: 2, color: scoreLineColor() },
-        itemStyle: { color: scoreLineColor() },
-        areaStyle: { color: scoreLineColor(), opacity: 0.08 },
+        lineStyle: { width: 2, color: scoreLineColor },
+        itemStyle: { color: scoreLineColor },
+        areaStyle: { color: scoreLineColor, opacity: 0.08 },
         markLine:
           props.minScore && props.minScore > 0
             ? {
@@ -138,11 +140,11 @@ function buildScoreOption(): echarts.EChartsCoreOption {
                 symbol: 'none',
                 label: {
                   formatter: t('chart.gateMarkLine', { score: props.minScore }),
-                  color: textColor(),
+                  color: textColor,
                   fontSize: 10,
                   position: 'insideEndTop',
                 },
-                lineStyle: { color: cssVar('--sev-warning', '#cb8a15'), type: 'dashed', width: 1 },
+                lineStyle: { color: readVar('--sev-warning', '#cb8a15'), type: 'dashed', width: 1 },
                 data: [{ yAxis: props.minScore }],
               }
             : undefined,
@@ -151,8 +153,10 @@ function buildScoreOption(): echarts.EChartsCoreOption {
   }
 }
 
-function buildMixOption(): echarts.EChartsCoreOption {
+function buildMixOption(readVar: VarReader): echarts.EChartsCoreOption {
   const points = props.trend
+  const textColor = readVar('--text-muted', '#6a6a6a')
+  const gridColor = readVar('--border', '#e5e5e5')
 
   return {
     animationDuration: 400,
@@ -177,15 +181,15 @@ function buildMixOption(): echarts.EChartsCoreOption {
     xAxis: {
       type: 'category',
       data: points.map((p) => formatAxisDate(p.at)),
-      axisLine: { lineStyle: { color: gridColor() } },
-      axisLabel: { color: textColor(), fontSize: 11, hideOverlap: true },
+      axisLine: { lineStyle: { color: gridColor } },
+      axisLabel: { color: textColor, fontSize: 11, hideOverlap: true },
       axisTick: { show: false },
     },
     yAxis: {
       type: 'value',
       minInterval: 1,
-      splitLine: { lineStyle: { color: gridColor() } },
-      axisLabel: { color: textColor(), fontSize: 11 },
+      splitLine: { lineStyle: { color: gridColor } },
+      axisLabel: { color: textColor, fontSize: 11 },
     },
     legend: {
       bottom: 0,
@@ -193,21 +197,21 @@ function buildMixOption(): echarts.EChartsCoreOption {
       itemHeight: 10,
       // 加大图例间距
       itemGap: 14,
-      textStyle: { color: textColor(), fontSize: 11 },
+      textStyle: { color: textColor, fontSize: 11 },
     },
     series: [
-      stackSeries(severityLabel('critical'), points.map((p) => p.critical), barColor('critical')),
-      stackSeries(severityLabel('error'), points.map((p) => p.errors), barColor('error')),
-      stackSeries(severityLabel('warning'), points.map((p) => p.warnings), barColor('warning')),
+      stackSeries(severityLabel('critical'), points.map((p) => p.critical), barColor(readVar, 'critical')),
+      stackSeries(severityLabel('error'), points.map((p) => p.errors), barColor(readVar, 'error')),
+      stackSeries(severityLabel('warning'), points.map((p) => p.warnings), barColor(readVar, 'warning')),
     ],
     // 关闭悬停状态动画
     stateAnimation: { duration: 0 },
   }
 }
 
-function barColor(severity: string): string {
+function barColor(readVar: VarReader, severity: string): string {
   const token = severityColorVar(severity)
-  return resolveCssColor(token, cssVar('--sev-info', '#1d4ed8'))
+  return resolveCssColor(readVar, token, readVar('--sev-info', '#1d4ed8'))
 }
 
 function stackSeries(name: string, data: number[], color: string) {
@@ -222,15 +226,37 @@ function stackSeries(name: string, data: number[], color: string) {
   }
 }
 
+/** 渲染评分折线图 */
+function renderScore(readVar: VarReader) {
+  if (!scoreEl.value || !hasTrend.value) return
+  scoreChart ??= echarts.init(scoreEl.value)
+  scoreChart.setOption(buildScoreOption(readVar), true)
+}
+
+/** 渲染问题分布柱状图 */
+function renderMix(readVar: VarReader) {
+  if (!mixEl.value || !hasTrend.value) return
+  mixChart ??= echarts.init(mixEl.value)
+  mixChart.setOption(buildMixOption(readVar), true)
+}
+
+/** 同步渲染两张趋势图 */
 function render() {
-  if (scoreEl.value && hasTrend.value) {
-    scoreChart ??= echarts.init(scoreEl.value)
-    scoreChart.setOption(buildScoreOption(), true)
-  }
-  if (mixEl.value && hasTrend.value) {
-    mixChart ??= echarts.init(mixEl.value)
-    mixChart.setOption(buildMixOption(), true)
-  }
+  cancelSecondChartFrame()
+  const readVar = createVarReader()
+  renderScore(readVar)
+  renderMix(readVar)
+}
+
+/** 首次挂载分两帧初始化两张趋势图 */
+function renderStaggered() {
+  cancelSecondChartFrame()
+  const readVar = createVarReader()
+  renderScore(readVar)
+  secondChartFrame = requestAnimationFrame(() => {
+    secondChartFrame = 0
+    renderMix(createVarReader())
+  })
 }
 
 function resize() {
@@ -239,7 +265,7 @@ function resize() {
 }
 
 onMounted(() => {
-  render()
+  renderStaggered()
 
   // 共用 observer，可捕捉容器尺寸变化
   if (typeof ResizeObserver !== 'undefined') {
@@ -250,6 +276,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  cancelSecondChartFrame()
   observer?.disconnect()
   scoreChart?.dispose()
   mixChart?.dispose()

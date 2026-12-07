@@ -2,7 +2,6 @@
 /*
  * 整体评分：一个分数环加评级字母。
  *
- * 数字和环由同一条缓动的 rAF 循环推进，改时长时两者必须一起改，否则停不稳。
  * 动画只在挂载时播放一次，之后停在结束状态；prefers-reduced-motion 下直接落定。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
@@ -17,6 +16,10 @@ const props = defineProps<{
   gate?: number
 }>()
 
+const emit = defineEmits<{
+  settled: []
+}>()
+
 const { t } = useI18n()
 
 /* 字母下方的刻度条，六格 */
@@ -28,6 +31,12 @@ const toneOf = (score: number): 'good' | 'ok' | 'bad' =>
 
 /* 128 的 viewBox 里 r = 55，周长取 2πr */
 const C = 2 * Math.PI * 55
+const COUNT_DURATION_MS = 1400
+const TEXT_FRAME_MS = 32
+const RING_EASING = 'cubic-bezier(0.3333, 1, 0.6667, 1)'
+
+const fillEl = ref<SVGCircleElement | null>(null)
+const digitsEl = ref<HTMLSpanElement | null>(null)
 
 const display = ref('0.0')
 const offset = ref(C)
@@ -52,19 +61,88 @@ const reduced =
 /** 每次播放自增，异步回调据此判断自己是否已经过期 */
 let token = 0
 let raf = 0
+let ringAnim: Animation | null = null
 const timers: number[] = []
 
+/** 取消所有进行中的帧回调、定时器与圆环动画 */
 function clearTimers() {
   for (const id of timers) window.clearTimeout(id)
   timers.length = 0
-  cancelAnimationFrame(raf)
+  if (raf) {
+    cancelAnimationFrame(raf)
+    raf = 0
+  }
+  if (ringAnim) {
+    try {
+      ringAnim.cancel()
+    } catch {
+      // 动画已结束
+    }
+    ringAnim = null
+  }
+  fillEl.value?.style.removeProperty('stroke-dashoffset')
 }
 
 const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3)
 
+/** 直接更新计数文本节点内容 */
+function writeDigits(text: string) {
+  const el = digitsEl.value
+  if (!el) {
+    display.value = text
+    return
+  }
+  const first = el.firstChild
+  if (first && first.nodeType === Node.TEXT_NODE) {
+    first.nodeValue = text
+  } else {
+    el.textContent = text
+  }
+}
+
+/** 启动圆环进度动画，环境不支持 WAAPI 时返回 false */
+function startRingAnimation(targetOffset: number, durationMs: number): boolean {
+  const circle = fillEl.value
+  if (!circle || typeof circle.animate !== 'function') return false
+  ringAnim = circle.animate(
+    [
+      { strokeDashoffset: C.toFixed(2) },
+      { strokeDashoffset: targetOffset.toFixed(2) },
+    ],
+    {
+      duration: durationMs,
+      easing: RING_EASING,
+      fill: 'forwards',
+    },
+  )
+  return true
+}
+
+/** 将圆环与分数文本落定到最终值并释放动画实例 */
+function commitFinalState(value: number) {
+  const finalText = value.toFixed(1)
+  const finalOffset = C - (C * value) / 100
+  const circle = fillEl.value
+  if (circle) {
+    circle.setAttribute('stroke-dashoffset', finalOffset.toFixed(2))
+    circle.style.removeProperty('stroke-dashoffset')
+  }
+  if (ringAnim) {
+    try {
+      ringAnim.cancel()
+    } catch {
+      // 动画已结束
+    }
+    ringAnim = null
+  }
+  offset.value = finalOffset
+  display.value = finalText
+  writeDigits(finalText)
+}
+
+/** 无动画场景下直接呈现最终评分与评级 */
 function finish(value: number) {
-  display.value = value.toFixed(1)
-  offset.value = C - (C * value) / 100
+  commitFinalState(value)
   grade.value = scoreGrade(value)
   gradeTone.value = toneOf(value)
   entered.value = true
@@ -72,6 +150,7 @@ function finish(value: number) {
   dropping.value = false
 }
 
+/** 从空环和 0.0 播放评分计数与进度环动画 */
 function play() {
   clearTimers()
   const mine = ++token
@@ -79,20 +158,22 @@ function play() {
 
   if (target === null) {
     display.value = '—'
+    writeDigits('—')
     offset.value = C
     grade.value = ''
     entered.value = false
+    emit('settled')
     return
   }
 
   if (reduced?.matches) {
     finish(target)
+    emit('settled')
     return
   }
 
-  // 从空环和 0.0 开始往上数
-  // 显示只到一位小数，`shown` 在文本没变时跳过写入，60fps 下大多数帧都属于这种
   display.value = '0.0'
+  writeDigits('0.0')
   offset.value = C
   grade.value = ''
   entered.value = false
@@ -100,38 +181,59 @@ function play() {
   dropping.value = false
   digitStyle.value = {}
 
-  const start = performance.now()
-  const dur = 1400
-  let shown = '0.0'
-  // TS 不会把外面 `target !== null` 的收窄带进闭包，这里显式绑成 number。
   const goal: number = target
+  const targetOffset = C - (C * goal) / 100
+  let start = 0
+  let lastTextAt = 0
+  let shown = '0.0'
+  let ringByWaapi = false
 
   function tick(now: number) {
     if (mine !== token) return
-    const p = Math.min(1, (now - start) / dur)
-    const eased = easeOutCubic(p)
-    const text = (goal * eased).toFixed(1)
-    if (text !== shown) {
-      shown = text
-      display.value = text
+    if (start === 0) {
+      start = now
+      lastTextAt = now
+      ringByWaapi = startRingAnimation(targetOffset, COUNT_DURATION_MS)
     }
-    offset.value = C - (C * goal * eased) / 100
-    if (p < 1) raf = requestAnimationFrame(tick)
-    else onCountDone(mine, goal)
+
+    const p = Math.min(1, (now - start) / COUNT_DURATION_MS)
+    const eased = easeOutCubic(p)
+
+    if (!ringByWaapi && fillEl.value) {
+      fillEl.value.style.strokeDashoffset = (C - (C * goal * eased) / 100).toFixed(2)
+    }
+
+    if (p >= 1 || now - lastTextAt >= TEXT_FRAME_MS) {
+      const text = (goal * eased).toFixed(1)
+      if (text !== shown) {
+        shown = text
+        lastTextAt = now
+        writeDigits(text)
+      }
+    }
+
+    if (p < 1) {
+      raf = requestAnimationFrame(tick)
+    } else {
+      raf = 0
+      commitFinalState(goal)
+      onCountDone(mine, goal)
+    }
   }
   raf = requestAnimationFrame(tick)
 }
 
+/** 计数完成后切出评级字母并在 F 级时预约数字崩落 */
 function onCountDone(mine: number, target: number) {
   gradeTone.value = toneOf(target)
   grade.value = scoreGrade(target)
   // 先摘掉再挂上入场类，字母的 CSS 入场动画才能重播
-  // 不这么做的话只有元素第一次创建时播一次
   entered.value = false
   requestAnimationFrame(() => {
     if (mine !== token) return
     entered.value = true
   })
+  emit('settled')
 
   // 只有 F 级会崩落：先让读者看清完整分数，再看着它散架
   if (grade.value === 'F') {
@@ -202,6 +304,7 @@ onBeforeUnmount(clearTimers)
       <svg class="ring-svg" viewBox="0 0 128 128" aria-hidden="true">
         <circle class="ring-track" cx="64" cy="64" r="55" fill="none" stroke-width="7" />
         <circle
+          ref="fillEl"
           class="ring-fill"
           cx="64"
           cy="64"
@@ -232,7 +335,7 @@ onBeforeUnmount(clearTimers)
         >
           <!-- 静止状态就是一个文本节点。
                只有 F 级崩落时才拆成 span，否则小数点会一直受 `.sep` 的宽度和外边距影响。 -->
-          <template v-if="!dropping">{{ display }}</template>
+          <span v-if="!dropping" ref="digitsEl" class="ring-digits">{{ display }}</span>
           <template v-else>
             <!-- 掉落的 span 用 `opacity: 0` 留在 DOM 里，不能用 v-show。
                  `display: none` 会把它们移出布局，小数点成为唯一子元素并重新居中。 -->
@@ -313,7 +416,6 @@ onBeforeUnmount(clearTimers)
 .ring-fill {
   stroke: var(--ok);
   stroke-linecap: round;
-  /* 进度由 JS 逐帧写入，这里加过渡会和它打架 */
   transition: none;
 }
 
@@ -350,6 +452,11 @@ onBeforeUnmount(clearTimers)
   color: var(--text);
   font-variant-numeric: tabular-nums;
   text-align: center;
+  contain: layout style;
+}
+
+.ring-digits {
+  display: inline-block;
 }
 
 .ring-label {
@@ -361,7 +468,8 @@ onBeforeUnmount(clearTimers)
 }
 
 /* --- F 级崩落的数字 ------------------------------------------------------ */
-.ring-value span {
+.ring-value span.drop,
+.ring-value span.sep {
   display: inline-block;
   will-change: transform, opacity;
 }
