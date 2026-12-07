@@ -95,14 +95,14 @@ func normalizeSeverity(raw string) string {
 // Issue 每个分析器都必须产出的唯一输出格式
 type Issue struct {
 	ID       string   `json:"id" gorm:"primaryKey;size:64"`
-	Analysis string   `json:"analysisId" gorm:"index;size:64"`
+	Analysis string   `json:"analysisId" gorm:"index;index:idx_issues_analysis_status_rank,priority:1;size:64"`
 	Project  string   `json:"projectId" gorm:"index;size:64"`
 	Analyzer string   `json:"analyzer" gorm:"index;size:64"`
 	Rule     string   `json:"rule" gorm:"index;size:128"`
 	Severity Severity `json:"severity" gorm:"index;size:16"`
 	// SeverityRank severity 的数值形式，供 ORDER BY 使用
 	// 字符串排序按字母序，会把 info 排在 warning 前面
-	SeverityRank int    `json:"-" gorm:"index"`
+	SeverityRank int    `json:"-" gorm:"index;index:idx_issues_analysis_status_rank,priority:3"`
 	Message      string `json:"message" gorm:"type:text"`
 	// Advice 可选的修复提示，来自工具或匹配到的自定义规则
 	Advice string `json:"advice" gorm:"type:text"`
@@ -110,8 +110,8 @@ type Issue struct {
 	// 存在这里而不是关联到规则上，历史发现因此保留它当时被报出来时的指导，
 	// 即便规则之后被改过或删掉
 	Fix    FixExample `json:"fix" gorm:"type:text"`
-	File   string     `json:"file" gorm:"size:512"`
-	Line   int        `json:"line"`
+	File   string     `json:"file" gorm:"index:idx_issues_analysis_status_rank,priority:4;size:512"`
+	Line   int        `json:"line" gorm:"index:idx_issues_analysis_status_rank,priority:5"`
 	Column int        `json:"column"`
 	// Code 出问题的源码片段，分析器能提供时才有
 	Code string `json:"code" gorm:"type:text"`
@@ -124,7 +124,7 @@ type Issue struct {
 	// 问题会被告知为已知而不是新增。落库是为了让「只看新增」成为一次带索引的比较
 	IsNew bool `json:"isNew" gorm:"index"`
 	// Status 默认为 open，用户可以把问题标为已忽略或误报
-	Status string `json:"status" gorm:"index;size:24;default:open"`
+	Status string `json:"status" gorm:"index;index:idx_issues_analysis_status_rank,priority:2;size:24;default:open"`
 
 	// Origin 说明问题在哪，项目自己的代码里，还是它没写过的依赖里
 	// 两者可采取的行动不同，源码里的缺陷该由作者修，传递依赖的通告通常只能靠升级
