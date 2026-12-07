@@ -1,6 +1,6 @@
 {
   "name": "fizzra-dashboard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Web dashboard for Fizzra — lightweight code quality review for Go/Wails or other language projects",
