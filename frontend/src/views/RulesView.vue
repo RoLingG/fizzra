@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 规则列表：筛选、启停切换、删除确认，新建与编辑表单委托给 RuleFormDialog
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 
@@ -13,7 +13,15 @@ import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import RuleFormDialog from '@/components/rules/RuleFormDialog.vue'
 
-const { t } = useI18n()
+type SourceFilter = 'all' | 'builtin' | 'custom'
+
+const SOURCE_OPTIONS: Array<{ value: SourceFilter; labelKey: string }> = [
+  { value: 'all', labelKey: 'rulesView.filterAll' },
+  { value: 'builtin', labelKey: 'rulesView.filterBuiltin' },
+  { value: 'custom', labelKey: 'rulesView.filterCustom' },
+]
+
+const { t, locale } = useI18n()
 
 const { severityLabel } = useFormat()
 const { state: confirmState, ask: askConfirm, settle: settleConfirm } = useConfirmDialog()
@@ -21,8 +29,95 @@ const { state: confirmState, ask: askConfirm, settle: settleConfirm } = useConfi
 const loading = ref(true)
 const rules = ref<Rule[]>([])
 const search = ref('')
+const debouncedSearch = ref('')
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+watch(search, (value) => {
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(() => {
+    debouncedSearch.value = value
+  }, 150)
+})
 const severityFilter = ref<Severity[]>([])
-const sourceFilter = ref<'all' | 'builtin' | 'custom'>('all')
+const sourceFilter = ref<SourceFilter>('all')
+
+const sourceGroupRef = ref<HTMLElement | null>(null)
+const sourceBtnRefs = new Map<SourceFilter, HTMLButtonElement>()
+const sourceThumb = ref({ x: 0, w: 0 })
+const sourceThumbReady = ref(false)
+let thumbReadyRaf = 0
+let sourceResizeObserver: ResizeObserver | null = null
+
+const tableAnimClass = ref('')
+let tableAnimParity = 0
+let tableAnimTimer: ReturnType<typeof setTimeout> | undefined
+
+function setSourceBtnRef(value: SourceFilter, el: unknown) {
+  if (el instanceof HTMLButtonElement) {
+    sourceBtnRefs.set(value, el)
+  } else {
+    sourceBtnRefs.delete(value)
+  }
+}
+
+function syncSourceThumb() {
+  const activeEl = sourceBtnRefs.get(sourceFilter.value)
+  if (!activeEl) return
+  sourceThumb.value = {
+    x: activeEl.offsetLeft,
+    w: activeEl.offsetWidth,
+  }
+  if (!sourceThumbReady.value && activeEl.offsetWidth > 0) {
+    cancelAnimationFrame(thumbReadyRaf)
+    thumbReadyRaf = requestAnimationFrame(() => {
+      sourceThumbReady.value = true
+    })
+  }
+}
+
+const sourceThumbStyle = computed(() => ({
+  width: `${sourceThumb.value.w}px`,
+  transform: `translate3d(${sourceThumb.value.x}px, 0, 0)`,
+  opacity: sourceThumb.value.w > 0 ? 1 : 0,
+}))
+
+function selectSource(next: SourceFilter) {
+  if (next === sourceFilter.value) return
+  const prevIdx = SOURCE_OPTIONS.findIndex((o) => o.value === sourceFilter.value)
+  const nextIdx = SOURCE_OPTIONS.findIndex((o) => o.value === next)
+  const dir = nextIdx >= prevIdx ? 'right' : 'left'
+  sourceFilter.value = next
+  tableAnimParity = 1 - tableAnimParity
+  const slot = tableAnimParity ? 'a' : 'b'
+  tableAnimClass.value = `is-slide-${dir}-${slot}`
+  clearTimeout(tableAnimTimer)
+  tableAnimTimer = setTimeout(() => {
+    tableAnimClass.value = ''
+  }, 320)
+  syncSourceThumb()
+}
+
+function onSourceKeydown(event: KeyboardEvent) {
+  if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+  event.preventDefault()
+  const idx = SOURCE_OPTIONS.findIndex((o) => o.value === sourceFilter.value)
+  const step = event.key === 'ArrowRight' ? 1 : -1
+  const next = SOURCE_OPTIONS[(idx + step + SOURCE_OPTIONS.length) % SOURCE_OPTIONS.length]
+  if (next) {
+    selectSource(next.value)
+    sourceBtnRefs.get(next.value)?.focus()
+  }
+}
+
+function onTableAnimationEnd(event: AnimationEvent) {
+  if (event.animationName.startsWith('rules-slide-')) {
+    clearTimeout(tableAnimTimer)
+    tableAnimClass.value = ''
+  }
+}
+
+watch(locale, () => {
+  void nextTick(syncSourceThumb)
+})
 
 const dialogOpen = ref(false)
 const editingRule = ref<Rule | null>(null)
@@ -33,7 +128,7 @@ const displayRules = computed(() =>
 )
 
 const filtered = computed(() => {
-  const q = search.value.trim().toLowerCase()
+  const q = debouncedSearch.value.trim().toLowerCase()
   return displayRules.value.filter((rule) => {
     if (sourceFilter.value === 'builtin' && !rule.builtin) return false
     if (sourceFilter.value === 'custom' && rule.builtin) return false
@@ -107,7 +202,22 @@ async function remove(rule: Rule) {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void nextTick(syncSourceThumb)
+  if (typeof ResizeObserver !== 'undefined' && sourceGroupRef.value) {
+    sourceResizeObserver = new ResizeObserver(syncSourceThumb)
+    sourceResizeObserver.observe(sourceGroupRef.value)
+  }
+})
+
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer)
+  clearTimeout(tableAnimTimer)
+  cancelAnimationFrame(thumbReadyRaf)
+  sourceResizeObserver?.disconnect()
+  sourceResizeObserver = null
+})
 </script>
 
 <template>
@@ -150,21 +260,45 @@ onMounted(load)
       >
         <el-option v-for="sev in SEVERITY_ORDER" :key="sev" :label="severityLabel(sev)" :value="sev" />
       </el-select>
-      <el-radio-group v-model="sourceFilter">
-        <el-radio-button value="all">{{ t('rulesView.filterAll') }}</el-radio-button>
-        <el-radio-button value="builtin">{{ t('rulesView.filterBuiltin') }}</el-radio-button>
-        <el-radio-button value="custom">{{ t('rulesView.filterCustom') }}</el-radio-button>
-      </el-radio-group>
+      <div
+        ref="sourceGroupRef"
+        class="source-filter"
+        role="radiogroup"
+        :aria-label="t('nav.rules')"
+        @keydown="onSourceKeydown"
+      >
+        <span
+          class="source-thumb"
+          :class="{ 'is-ready': sourceThumbReady }"
+          :style="sourceThumbStyle"
+          aria-hidden="true"
+        />
+        <button
+          v-for="option in SOURCE_OPTIONS"
+          :key="option.value"
+          :ref="(el) => setSourceBtnRef(option.value, el)"
+          type="button"
+          role="radio"
+          class="source-btn"
+          :class="{ 'is-active': sourceFilter === option.value }"
+          :aria-checked="sourceFilter === option.value"
+          :tabindex="sourceFilter === option.value ? 0 : -1"
+          @click="selectSource(option.value)"
+        >
+          {{ t(option.labelKey) }}
+        </button>
+      </div>
     </div>
 
     <!-- v-reveal 套在外层，不能挂在 <el-table> 上，原因见 ProjectsView 同处 -->
-    <div v-reveal>
+    <div v-reveal @animationend="onTableAnimationEnd">
       <el-table
         v-loading="loading"
         :data="filtered"
         row-key="id"
         size="small"
-        class="table-card"
+        class="table-card rules-table"
+        :class="tableAnimClass"
         :empty-text="t('rulesView.empty')"
       >
         <el-table-column :label="t('rulesView.colOn')" width="62">
@@ -292,6 +426,151 @@ onMounted(load)
 
 .filter {
   width: 150px;
+}
+
+.source-filter {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--bg-sunken);
+  border: 1px solid var(--card-line);
+  flex: 0 0 auto;
+  user-select: none;
+  isolation: isolate;
+}
+
+.source-thumb {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  height: 26px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.source-thumb.is-ready {
+  transition:
+    transform 0.28s cubic-bezier(0.34, 1.24, 0.64, 1),
+    width 0.28s cubic-bezier(0.34, 1.24, 0.64, 1);
+}
+
+.source-btn {
+  position: relative;
+  z-index: 1;
+  height: 26px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    color 0.2s var(--ease-out),
+    transform 0.14s var(--ease-out);
+}
+
+.source-btn:hover:not(.is-active) {
+  color: var(--text);
+}
+
+.source-btn:active {
+  transform: scale(0.95);
+}
+
+.source-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.source-btn.is-active {
+  color: var(--on-accent);
+}
+
+.rules-table.is-slide-right-a :deep(.el-table__body-wrapper) {
+  animation: rules-slide-from-right-a 0.26s var(--ease-out);
+}
+
+.rules-table.is-slide-right-b :deep(.el-table__body-wrapper) {
+  animation: rules-slide-from-right-b 0.26s var(--ease-out);
+}
+
+.rules-table.is-slide-left-a :deep(.el-table__body-wrapper) {
+  animation: rules-slide-from-left-a 0.26s var(--ease-out);
+}
+
+.rules-table.is-slide-left-b :deep(.el-table__body-wrapper) {
+  animation: rules-slide-from-left-b 0.26s var(--ease-out);
+}
+
+@keyframes rules-slide-from-right-a {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes rules-slide-from-right-b {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes rules-slide-from-left-a {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes rules-slide-from-left-b {
+  0% {
+    opacity: 0;
+    transform: translate3d(-18px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .source-thumb,
+  .source-btn {
+    transition: none;
+  }
+  .rules-table.is-slide-right-a :deep(.el-table__body-wrapper),
+  .rules-table.is-slide-right-b :deep(.el-table__body-wrapper),
+  .rules-table.is-slide-left-a :deep(.el-table__body-wrapper),
+  .rules-table.is-slide-left-b :deep(.el-table__body-wrapper) {
+    animation: none;
+  }
 }
 
 .rule-name {

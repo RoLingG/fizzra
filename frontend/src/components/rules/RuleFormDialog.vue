@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 新建 / 编辑自定义规则弹窗：基础信息、正则匹配前端预校验、路径范围与修复建议
+// 新建 / 编辑自定义规则弹窗：宽屏双栏布局（左栏基本信息与修复建议，右栏等宽匹配表达式与路径范围）
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { useI18n } from 'vue-i18n'
@@ -153,7 +153,7 @@ async function save() {
     <el-dialog
       v-model="visible"
       :title="editingId ? t('rulesView.editTitle') : t('rulesView.newTitle')"
-      width="640px"
+      width="880px"
       :close-on-click-modal="false"
     >
       <template #header="{ titleId, titleClass }">
@@ -182,72 +182,97 @@ async function save() {
         </div>
       </template>
 
-      <el-form ref="formRef" :model="form" :rules="formRules" label-position="top">
-        <div class="section-head">
-          <span class="section-title">{{ t('rulesView.sectionBasic') }}</span>
-          <span class="section-note">{{ t('rulesView.sectionBasicNote') }}</span>
+      <el-form ref="formRef" :model="form" :rules="formRules" label-position="top" class="rule-form">
+        <div class="rule-columns">
+          <!-- 左栏：规则标识与修复建议 -->
+          <div class="rule-col rule-col-meta">
+            <div class="section-head">
+              <span class="section-title">{{ t('rulesView.sectionBasic') }}</span>
+              <span class="section-note">{{ t('rulesView.sectionBasicNote') }}</span>
+            </div>
+
+            <div class="grid-2">
+              <el-form-item :label="t('rulesView.formName')" prop="name">
+                <el-input
+                  v-model="form.name"
+                  :disabled="editingId !== null"
+                  :placeholder="t('rulesView.phName')"
+                />
+              </el-form-item>
+              <el-form-item :label="t('rulesView.formSeverity')" prop="severity">
+                <el-select v-model="form.severity" class="full">
+                  <el-option v-for="sev in SEVERITY_ORDER" :key="sev" :label="severityLabel(sev)" :value="sev" />
+                </el-select>
+              </el-form-item>
+            </div>
+
+            <el-form-item :label="t('rulesView.formMessage')">
+              <el-input v-model="form.message" :placeholder="t('rulesView.phMessage')" />
+            </el-form-item>
+
+            <div class="section-head section-gap">
+              <span class="section-title">{{ t('rulesView.formAdvice') }}</span>
+              <span class="section-note">{{ t('rulesView.sectionAdviceNote') }}</span>
+            </div>
+
+            <el-form-item class="advice-item">
+              <el-input
+                v-model="form.advice"
+                type="textarea"
+                :rows="4"
+                resize="none"
+                :placeholder="t('rulesView.phAdvice')"
+              />
+            </el-form-item>
+          </div>
+
+          <!-- 右栏：独立浅凹槽代码区，集中编辑正则与路径过滤 -->
+          <div class="rule-col rule-col-match">
+            <div class="section-head">
+              <span class="section-title">{{ t('rulesView.sectionMatch') }}</span>
+              <span class="section-note">{{ t('rulesView.sectionMatchNote') }}</span>
+            </div>
+
+            <el-form-item :label="t('rulesView.formPatterns')" required>
+              <el-input
+                v-model="form.patterns"
+                type="textarea"
+                class="mono-input"
+                :rows="4"
+                resize="none"
+                :placeholder="t('rulesView.phPatterns')"
+                @blur="validatePatterns"
+              />
+              <div v-if="patternError" class="error">{{ patternError }}</div>
+              <div v-else class="field-hint muted">{{ t('rulesView.hintPatterns') }}</div>
+            </el-form-item>
+
+            <div class="grid-2 scope-grid">
+              <el-form-item :label="t('rulesView.formPaths')" class="last-item">
+                <el-input
+                  v-model="form.paths"
+                  type="textarea"
+                  class="mono-input"
+                  :rows="3"
+                  resize="none"
+                  placeholder="**/*.go"
+                />
+                <div class="field-hint muted">{{ t('rulesView.hintPaths') }}</div>
+              </el-form-item>
+              <el-form-item :label="t('rulesView.formExclude')" class="last-item">
+                <el-input
+                  v-model="form.exclude"
+                  type="textarea"
+                  class="mono-input"
+                  :rows="3"
+                  resize="none"
+                  placeholder="**/*_test.go"
+                />
+                <div class="field-hint muted">{{ t('rulesView.hintExclude') }}</div>
+              </el-form-item>
+            </div>
+          </div>
         </div>
-
-        <div class="grid-2">
-          <el-form-item :label="t('rulesView.formName')" prop="name">
-            <el-input
-              v-model="form.name"
-              :disabled="editingId !== null"
-              :placeholder="t('rulesView.phName')"
-            />
-          </el-form-item>
-          <el-form-item :label="t('rulesView.formSeverity')" prop="severity">
-            <el-select v-model="form.severity" class="full">
-              <el-option v-for="sev in SEVERITY_ORDER" :key="sev" :label="severityLabel(sev)" :value="sev" />
-            </el-select>
-          </el-form-item>
-        </div>
-
-        <el-form-item :label="t('rulesView.formMessage')">
-          <el-input v-model="form.message" :placeholder="t('rulesView.phMessage')" />
-        </el-form-item>
-
-        <div class="section-head">
-          <span class="section-title">{{ t('rulesView.sectionMatch') }}</span>
-          <span class="section-note">{{ t('rulesView.sectionMatchNote') }}</span>
-        </div>
-
-        <el-form-item :label="t('rulesView.formPatterns')" required>
-          <el-input
-            v-model="form.patterns"
-            type="textarea"
-            :rows="3"
-            :placeholder="t('rulesView.phPatterns')"
-            @blur="validatePatterns"
-          />
-          <div v-if="patternError" class="error">{{ patternError }}</div>
-          <div v-else class="field-hint muted">{{ t('rulesView.hintPatterns') }}</div>
-        </el-form-item>
-
-        <div class="grid-2">
-          <el-form-item :label="t('rulesView.formPaths')">
-            <el-input v-model="form.paths" type="textarea" :rows="2" placeholder="**/*.go" />
-            <div class="field-hint muted">{{ t('rulesView.hintPaths') }}</div>
-          </el-form-item>
-          <el-form-item :label="t('rulesView.formExclude')">
-            <el-input v-model="form.exclude" type="textarea" :rows="2" placeholder="**/*_test.go" />
-            <div class="field-hint muted">{{ t('rulesView.hintExclude') }}</div>
-          </el-form-item>
-        </div>
-
-        <div class="section-head">
-          <span class="section-title">{{ t('rulesView.formAdvice') }}</span>
-          <span class="section-note">{{ t('rulesView.sectionAdviceNote') }}</span>
-        </div>
-
-        <el-form-item>
-          <el-input
-            v-model="form.advice"
-            type="textarea"
-            :rows="2"
-            :placeholder="t('rulesView.phAdvice')"
-          />
-        </el-form-item>
       </el-form>
 
       <template #footer>
@@ -265,10 +290,38 @@ async function save() {
   display: contents;
 }
 
+.rule-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.rule-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.rule-col-meta {
+  padding: 2px 0;
+}
+
+.rule-col-match {
+  padding: 16px 18px;
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+}
+
 .grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0 14px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 12px;
+}
+
+.scope-grid {
+  margin-top: 2px;
 }
 
 .full {
@@ -279,17 +332,22 @@ async function save() {
   column-gap: 8px;
 }
 
+.advice-item,
+.last-item {
+  margin-bottom: 0 !important;
+}
+
 .field-hint {
   font-size: 12px;
-  line-height: 1.5;
-  margin-top: 7px;
+  line-height: 1.45;
+  margin-top: 6px;
 }
 
 .error {
   font-size: 12px;
   color: var(--sev-error);
-  margin-top: 7px;
-  line-height: 1.5;
+  margin-top: 6px;
+  line-height: 1.45;
 }
 
 .dialog-head {
@@ -301,20 +359,27 @@ async function save() {
 .dialog-head-main {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex: 1;
   min-width: 0;
 }
 
 .dialog-title {
+  font-size: 17px;
+  font-weight: 640;
   line-height: 1.2;
   white-space: nowrap;
+  color: var(--text);
 }
 
 .dialog-enabled {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  padding: 4px 10px 4px 6px;
+  border-radius: var(--r-pill);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
   cursor: pointer;
 }
 
@@ -357,26 +422,27 @@ async function save() {
 
 .section-head {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  flex-direction: column;
+  gap: 2px;
   margin-bottom: 12px;
 }
 
-.section-head:not(:first-child) {
-  margin-top: 12px;
+.section-gap {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
 }
 
 .section-title {
-  flex: none;
-  white-space: nowrap;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 640;
+  line-height: 1.3;
   color: var(--text);
 }
 
 .section-note {
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.45;
   color: var(--text-muted);
 }
 
@@ -385,26 +451,32 @@ async function save() {
 }
 
 :deep(.el-dialog__header) {
-  padding: 22px 28px 0;
+  padding: 18px 24px 14px;
   margin-right: 0;
+  border-bottom: 1px solid var(--border);
 }
 
 :deep(.el-dialog__body) {
-  padding: 20px 28px;
+  padding: 20px 24px;
 }
 
 :deep(.el-dialog__footer) {
-  padding: 16px 28px 22px;
+  padding: 14px 24px 18px;
+  border-top: 1px solid var(--border);
 }
 
 :deep(.el-overlay-dialog) {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 24px;
 }
 
 :deep(.el-dialog) {
-  margin-top: 0;
+  margin: 0;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+  box-shadow: var(--shadow-lg);
 }
 
 :deep(.el-dialog .el-form-item) {
@@ -412,35 +484,51 @@ async function save() {
 }
 
 :deep(.el-dialog .el-form-item__label) {
-  margin-bottom: 8px;
-  line-height: 1.4;
+  margin-bottom: 6px;
+  line-height: 1.35;
   height: auto;
+  font-size: 13px;
 }
 
 :deep(.el-dialog .el-input__wrapper),
 :deep(.el-dialog .el-select__wrapper) {
-  min-height: 42px;
-  padding: 0 13px;
+  min-height: 38px;
+  padding: 0 12px;
   border-radius: var(--r-sm);
 }
 
 :deep(.el-dialog .el-input__inner) {
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 :deep(.el-dialog .el-textarea__inner) {
-  padding: 11px 13px;
+  padding: 9px 12px;
   border-radius: var(--r-sm);
-  font-size: 14px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.mono-input :deep(.el-textarea__inner) {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  background: var(--surface);
 }
 
 :deep(.el-dialog .el-button) {
-  height: 40px;
-  padding: 0 24px;
+  height: 38px;
+  padding: 0 22px;
   border-radius: var(--r-pill);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 860px) {
+  .rule-columns {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+}
+
+@media (max-width: 560px) {
   .grid-2 {
     grid-template-columns: 1fr;
   }
