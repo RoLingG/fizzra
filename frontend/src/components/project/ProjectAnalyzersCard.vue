@@ -8,6 +8,7 @@ import { storeToRefs } from 'pinia'
 import type { AnalyzerReadiness, ProjectKind, ProjectModule } from '@/api/types'
 import { analyzerAppliesToModules, effectiveProjectModules } from '@/api/format'
 import { localizeAnalyzerDescription, localizeAnalyzerSummary } from '@/locales/analyzerText'
+import SegmentedSwitch from '@/components/SegmentedSwitch.vue'
 import { useSystemStore } from '@/stores/system'
 
 const props = defineProps<{
@@ -225,6 +226,11 @@ function goSystemSettings() {
   void router.push({ name: 'system' })
 }
 
+const modeOptions = computed(() => [
+  { value: 'default' as Mode, label: t('project.analyzersModeDefault') },
+  { value: 'custom' as Mode, label: t('project.analyzersModeCustom') },
+])
+
 onMounted(() => {
   if (allAnalyzers.value.length === 0) {
     void systemStore.fetch()
@@ -240,15 +246,13 @@ onMounted(() => {
         <p class="muted sub">{{ t('project.analyzersSub') }}</p>
       </div>
 
-      <el-radio-group
+      <SegmentedSwitch
         :model-value="mode"
-        size="small"
-        class="mode-switch"
+        :options="modeOptions"
+        tone="accent"
+        :aria-label="t('project.analyzersHeading')"
         @change="onModeChange"
-      >
-        <el-radio-button value="default">{{ t('project.analyzersModeDefault') }}</el-radio-button>
-        <el-radio-button value="custom">{{ t('project.analyzersModeCustom') }}</el-radio-button>
-      </el-radio-group>
+      />
     </div>
 
     <div

@@ -219,9 +219,9 @@ class Soda {
 
       // 退潮时气泡被卷走，快速淡出，不走下面的右飘
       if (this.phase === 'retreat') {
-        b.x -= 3.4
-        b.y -= 0.4
-        b.life -= 0.045
+        b.x -= 5.2
+        b.y -= 0.6
+        b.life -= 0.08
         if (b.life <= 0) {
           this.trail.splice(i, 1)
           continue
@@ -237,14 +237,14 @@ class Soda {
       // 收尾时向右上飘出，乘方让前半段几乎不动、后半段加速
       if (this.fadeOut < 1) {
         const pushed = Math.pow(1 - this.fadeOut, 2)
-        b.x += pushed * 3.2
-        b.y -= pushed * 1.1
+        b.x += pushed * 4.6
+        b.y -= pushed * 1.6
       } else {
         // fadeOut 已归零但气泡还没飘出去，保持匀速右移直到越过右缘
-        b.x += 2.4
-        b.y -= 0.5
+        b.x += 3.6
+        b.y -= 0.75
       }
-      b.life -= 0.0075
+      b.life -= 0.014
       if (b.life <= 0) {
         this.trail.splice(i, 1)
         continue
@@ -313,13 +313,13 @@ class Soda {
     this.last = now
 
     if (this.phase === 'in') {
-      // 前快后慢，开头立刻响应操作，末尾缓下来
-      const v = 1.9 * (1 - this.progress * 0.72)
+      // 前快后慢，提速至约 0.38s 铺满按钮，跟手不拖沓
+      const v = 3.6 * (1 - this.progress * 0.62)
       this.progress += (dt / 1000) * v
       if (this.progress >= 1) {
         this.progress = 1
         this.phase = 'settle'
-        this.settleUntil = now + 420 // 液面到位后再吐一会儿气泡
+        this.settleUntil = now + 180 // 液面到位后短促吐一轮气泡
       }
       if (Math.random() < 0.9) this.spawnTrail(1 + (Math.random() < 0.6 ? 1 : 0))
     } else if (this.phase === 'settle') {
@@ -330,9 +330,9 @@ class Soda {
         this.phase = 'done'
       }
     } else if (this.phase === 'retreat') {
-      // 退潮，液面快速缩回左侧，缓入让水流像被抽走而不是被切掉
+      // 退潮约 0.24s 利落收回左侧
       const t0 = 1 - this.progress
-      this.progress -= (dt / 1000) * (1.2 + t0 * 2.4)
+      this.progress -= (dt / 1000) * (2.6 + t0 * 4.2)
       if (this.progress <= 0) {
         // 退干净了，复位并跳过本帧绘制
         this.progress = 0
@@ -341,8 +341,8 @@ class Soda {
         return
       }
     } else if (this.phase === 'done') {
-      // 停止冒泡后让剩余气泡淡出，约 0.9s
-      this.fadeOut -= dt / 900
+      // 停止冒泡后约 0.38s 快速淡出收尾
+      this.fadeOut -= dt / 380
       if (this.fadeOut <= 0) {
         this.fadeOut = 0
         // 等气泡自己飘出去，不能提前铺满画布，否则会把它们盖住造成跳变

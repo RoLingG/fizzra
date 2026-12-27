@@ -89,10 +89,29 @@ function confirmSelection() {
 <template>
   <el-dialog
     v-model="visible"
-    :title="title || t('system.dirBrowserTitle')"
     width="620px"
-    class="dir-browser-dialog"
+    class="fz-dialog dir-browser-dialog"
+    align-center
+    append-to-body
+    :show-close="false"
   >
+    <template #header="{ titleId, titleClass }">
+      <div class="fz-dialog-head">
+        <span :id="titleId" :class="titleClass" class="fz-dialog-title">
+          {{ title || t('system.dirBrowserTitle') }}
+        </span>
+        <button
+          type="button"
+          class="fz-dialog-close"
+          :aria-label="t('common.close')"
+          @click="visible = false"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+    </template>
     <div v-if="listing" class="dir-browser">
       <div v-if="listing.roots.length > 1" class="dir-browser-roots">
         <el-button

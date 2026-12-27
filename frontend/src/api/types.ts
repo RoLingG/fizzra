@@ -358,6 +358,104 @@ export interface Progress {
   stage: string
 }
 
+export type AIProtocol = 'openai' | 'anthropic'
+
+export interface AIProvider {
+  id: string
+  name: string
+  protocol: AIProtocol
+  baseUrl: string
+  model: string
+  timeoutSec: number
+  isDefault: boolean
+  hasKey: boolean
+  keyMask: string
+  isLocal: boolean
+  host: string
+}
+
+export interface AIProviderList {
+  providers: AIProvider[]
+  offline: boolean
+}
+
+export interface SaveAIProviderInput {
+  name: string
+  protocol: AIProtocol
+  baseUrl: string
+  apiKey?: string
+  clearKey?: boolean
+  model: string
+  timeoutSec?: number
+  isDefault?: boolean
+}
+
+export interface AIProjectPrefs {
+  note: string
+  includeRepoGuide: boolean
+  repoGuideFile?: string
+}
+
+export interface AISendPreview {
+  hasProvider: boolean
+  providerId?: string
+  providerName?: string
+  model?: string
+  host?: string
+  isLocal: boolean
+  offlineBlocked: boolean
+  sampleCount?: number
+  file?: string
+  repoGuideFile?: string
+  hasProjectNote: boolean
+}
+
+export type AIAnalysisMode = 'fix_prompt' | 'scan_summary'
+
+export interface AIPromptPack {
+  promptMd: string
+  totalMatched: number
+  includedCount: number
+  fileCount: number
+  charCount: number
+  estimatedTokens: number
+  analyzers: string[]
+}
+
+export interface AIPromptPackQuery {
+  severities?: string[]
+  newOnly?: boolean
+  includeTransitive?: boolean
+  limit?: number
+  lang?: string
+}
+
+export interface AIInsight {
+  id: string
+  projectId: string
+  analysisId: string
+  issueId?: string
+  kind: 'scan_summary' | 'fix_prompt' | 'issue_explain'
+  providerName: string
+  model: string
+  contentMd: string
+  promptTokens: number
+  completionTokens: number
+  createdAt: string
+}
+
+export interface AIActiveJob {
+  running: boolean
+  buffer: string
+  startedAt: string
+}
+
+export interface AIInsightEnvelope {
+  insight: AIInsight | null
+  preview: AISendPreview
+  activeJob?: AIActiveJob | null
+}
+
 export interface AnalysisDetail {
   analysis: Analysis
   progress?: Progress

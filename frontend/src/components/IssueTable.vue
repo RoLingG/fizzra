@@ -10,10 +10,11 @@ import type { Issue, IssueStats, Severity } from '@/api/types'
 import { SEVERITY_ORDER, severityClass, truncate } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
 import { localizeIssueText } from '@/locales/ruleText'
+import { buildFixPrompt } from '@/utils/fixPrompt'
 import IssueDetailDrawer from '@/components/issue/IssueDetailDrawer.vue'
 
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const { severityLabel, statusLabel, originHint } = useFormat()
 
@@ -271,6 +272,17 @@ async function copyLocation(issue: Issue) {
   }
 }
 
+/** 复制高密度结构化修复指令，直接粘贴给外部 IDE 或 Coding Agent 使用 */
+async function copyFixPrompt(issue: Issue) {
+  const text = buildFixPrompt(issue, locale.value)
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(t('issue.copiedFixPrompt'))
+  } catch {
+    ElMessage.info(text)
+  }
+}
+
 onMounted(load)
 onBeforeUnmount(() => clearTimeout(searchTimer))
 
@@ -475,6 +487,7 @@ defineExpose({ reload: load })
       @filter-rule="filterByRule"
       @filter-file="filterByFile"
       @copy-location="copyLocation"
+      @copy-fix-prompt="copyFixPrompt"
       @ignore="ignore"
       @set-status="setStatus"
     />

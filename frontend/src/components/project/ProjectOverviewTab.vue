@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 项目概览标签页：评分维度构成、严重级别与分析器分布、高频规则、扫描耗时对比及趋势图
-import { computed, defineAsyncComponent } from 'vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { Analysis, AnalyzerTiming, IssueStats, TrendPoint } from '@/api/types'
@@ -136,7 +136,9 @@ interface TimingRow {
   delta: DurationDelta | null
 }
 
-// 组装各分析器耗时行，按最大耗时归一化比例条宽度并关联上一次成功扫描的同名同模块增减
+const showSkippedTimings = ref(false)
+
+// 组装各分析器耗时行：仅以已执行分析器的最大耗时做主进度条基准，跳过项独立沉底折叠展示
 const timingRows = computed<TimingRow[]>(() => {
   const list = props.latest?.analyzerTimings ?? []
   if (list.length === 0) return []
@@ -148,7 +150,13 @@ const timingRows = computed<TimingRow[]>(() => {
     prevMap.set(`${item.analyzer}\0${item.module ?? ''}`, item)
   }
 
-  const maxMs = list.reduce((acc, item) => (item.durationMs > acc ? item.durationMs : acc), 0)
+  const activeMaxMs = list
+    .filter((item) => item.status !== 'skipped')
+    .reduce((acc, item) => (item.durationMs > acc ? item.durationMs : acc), 0)
+  const maxMs =
+    activeMaxMs > 0
+      ? activeMaxMs
+      : list.reduce((acc, item) => (item.durationMs > acc ? item.durationMs : acc), 0)
 
   return list.map((item) => {
     const mod = item.module ?? ''
@@ -163,7 +171,9 @@ const timingRows = computed<TimingRow[]>(() => {
       }
     }
     const barPercent =
-      maxMs > 0 && item.durationMs > 0 ? Math.max(2, Math.round((item.durationMs / maxMs) * 100)) : 0
+      maxMs > 0 && item.durationMs > 0
+        ? Math.min(100, Math.max(2, Math.round((item.durationMs / maxMs) * 100)))
+        : 0
     return {
       key,
       analyzer: item.analyzer,
@@ -176,6 +186,9 @@ const timingRows = computed<TimingRow[]>(() => {
     }
   })
 })
+
+const activeTimingRows = computed(() => timingRows.value.filter((row) => row.status !== 'skipped'))
+const skippedTimingRows = computed(() => timingRows.value.filter((row) => row.status === 'skipped'))
 </script>
 
 <template>
@@ -271,19 +284,13 @@ const timingRows = computed<TimingRow[]>(() => {
       </div>
 
       <div v-if="timingRows.length" class="timing-scroll">
-        <ul class="timing-list">
-          <li v-for="row in timingRows" :key="row.key" class="timing-row">
+        <ul v-if="activeTimingRows.length" class="timing-list">
+          <li v-for="row in activeTimingRows" :key="row.key" class="timing-row">
             <div class="timing-name">
               <span class="mono timing-analyzer">{{ row.analyzer }}</span>
               <span v-if="row.module" class="timing-module mono">{{ row.module }}</span>
               <span
-                v-if="row.status === 'skipped'"
-                class="timing-status timing-status-skipped"
-              >
-                {{ t('project.scanDurationStatusSkipped') }}
-              </span>
-              <span
-                v-else-if="row.status === 'failed'"
+                v-if="row.status === 'failed'"
                 class="timing-status timing-status-failed"
               >
                 {{ t('project.scanDurationStatusFailed') }}
@@ -316,6 +323,64 @@ const timingRows = computed<TimingRow[]>(() => {
             </div>
           </li>
         </ul>
+
+        <div v-if="skippedTimingRows.length" class="timing-skipped-wrap">
+          <button
+            type="button"
+            class="timing-skipped-toggle"
+            :aria-expanded="showSkippedTimings"
+            @click="showSkippedTimings = !showSkippedTimings"
+          >
+            <span>
+              {{
+                showSkippedTimings
+                  ? t('project.scanDurationHideSkipped', { count: skippedTimingRows.length })
+                  : t('project.scanDurationShowSkipped', { count: skippedTimingRows.length })
+              }}
+            </span>
+            <svg
+              class="timing-skipped-chevron"
+              :class="{ open: showSkippedTimings }"
+              viewBox="0 0 16 16"
+              aria-hidden="true"
+            >
+              <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+
+          <div class="timing-skipped-collapse" :class="{ open: showSkippedTimings }">
+            <div class="timing-skipped-inner">
+              <ul class="timing-list timing-list-skipped">
+                <li v-for="row in skippedTimingRows" :key="row.key" class="timing-row">
+                  <div class="timing-name">
+                    <span class="mono timing-analyzer">{{ row.analyzer }}</span>
+                    <span v-if="row.module" class="timing-module mono">{{ row.module }}</span>
+                    <span class="timing-status timing-status-skipped">
+                      {{ t('project.scanDurationStatusSkipped') }}
+                    </span>
+                  </div>
+
+                  <div class="timing-bar-track" aria-hidden="true">
+                    <div
+                      class="timing-bar-fill timing-bar-skipped"
+                      :style="{ width: `${row.barPercent}%` }"
+                    />
+                  </div>
+
+                  <div class="timing-meta">
+                    <span class="timing-duration mono">
+                      {{ formatTimingDuration(row.durationMs, row.status) }}
+                    </span>
+                    <span v-if="row.delta" class="delta-pill delta-compact mono" :class="`delta-${row.delta.tone}`">
+                      {{ row.delta.text }}
+                    </span>
+                    <span v-else class="delta-placeholder" />
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
       </div>
       <p v-else class="muted timing-empty">{{ t('project.scanDurationEmpty') }}</p>
     </section>
@@ -386,6 +451,8 @@ const timingRows = computed<TimingRow[]>(() => {
 .sub {
   font-size: 12px;
   margin: 0 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
 }
 
 .sub-title {
@@ -450,7 +517,9 @@ const timingRows = computed<TimingRow[]>(() => {
   justify-content: space-between;
   gap: var(--s-md);
   flex-wrap: wrap;
+  padding-bottom: 12px;
   margin-bottom: var(--s-sm);
+  border-bottom: 1px solid var(--border);
 }
 
 .timing-head-copy {
@@ -459,6 +528,8 @@ const timingRows = computed<TimingRow[]>(() => {
 
 .timing-sub {
   margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
 }
 
 .timing-total {
@@ -635,6 +706,66 @@ const timingRows = computed<TimingRow[]>(() => {
   text-align: right;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
+}
+
+.timing-skipped-wrap {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.timing-skipped-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: none;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    color 0.15s var(--ease-out),
+    background-color 0.15s var(--ease-out);
+}
+
+.timing-skipped-toggle:hover {
+  color: var(--text);
+  background: var(--bg-sunken);
+}
+
+.timing-skipped-chevron {
+  width: 13px;
+  height: 13px;
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.timing-skipped-chevron.open {
+  transform: rotate(180deg);
+}
+
+.timing-skipped-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.2s var(--ease-out);
+}
+
+.timing-skipped-collapse.open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.timing-skipped-inner {
+  overflow: hidden;
+}
+
+.timing-list-skipped {
+  margin-top: 4px;
+  opacity: 0.78;
 }
 
 .timing-empty {

@@ -485,6 +485,12 @@ function openProject(id: string) {
   padding: var(--s-lg);
 }
 
+.section > .section-sub {
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
 /* 严重问题提示。整片红底在黑白页面上是最重的色块，会和右侧强调卡、评分环
    抢注意力；这里只把颜色留在左侧一条 3px 的红线和图标上，文字用墨色。
    阅读顺序仍是「先看到线，再读结论」——但页面主色保持黑白。 */

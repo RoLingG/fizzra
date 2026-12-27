@@ -146,6 +146,11 @@ a:hover {
   --from: -20px;
 }
 
+/* el-tabs 头部独立接入渐入渐出时放开 layout containment，避免影响内部 active-bar 计算 */
+.el-tabs__header.reveal {
+  contain: none;
+}
+
 .reveal.revealed {
   opacity: var(--reveal-opacity);
   transform: none;
@@ -614,8 +619,8 @@ a:hover {
   color: var(--text);
   border-color: var(--text);
   transition:
-    color 0.2s var(--ease-out),
-    border-color 0.2s var(--ease-out);
+    color 0.16s var(--ease-out),
+    border-color 0.16s var(--ease-out);
 }
 
 .el-button--primary.soda .soda-fill {
@@ -883,6 +888,12 @@ a:hover {
   font: var(--t-nav);
 }
 
+/* Element Plus 默认给 .el-tabs__content 加了 overflow: hidden，会把内部 .card:hover::after
+   的外扩圆角阴影一刀裁成尖锐直角。全站 tab 内容均不需要裁剪，放开即可让阴影贴合圆角自然晕开 */
+.el-tabs__content {
+  overflow: visible !important;
+}
+
 .el-drawer,
 .el-dialog {
   border-radius: var(--r-lg);
@@ -947,8 +958,20 @@ a:hover {
 }
 
 .el-popper.settings-help-popper {
-  max-width: 280px;
+  max-width: min(320px, calc(100vw - 32px));
   line-height: 1.55;
+}
+
+.el-popper.settings-help-popper.help-popper-sm {
+  max-width: min(280px, calc(100vw - 32px));
+}
+
+.el-popper.settings-help-popper.help-popper-md {
+  max-width: min(380px, calc(100vw - 32px));
+}
+
+.el-popper.settings-help-popper.help-popper-lg {
+  max-width: min(460px, calc(100vw - 32px));
 }
 
 .el-select-dropdown__item.is-selected {
@@ -1043,4 +1066,609 @@ a:hover {
 .el-color-picker {
   --el-color-picker-alpha-bg-a: var(--surface-strong);
   --el-color-picker-alpha-bg-b: var(--surface-card);
+}
+
+/* 只读 AI 诊断 / 修复提示词 Markdown 统一排版（供 ProjectAiSummaryCard 与 IssueAiExplainBlock 共用） */
+.md-body .md-h {
+  margin: 18px 0 8px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+}
+
+.md-body .md-h1,
+.md-body .md-h2 {
+  font-size: 15px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.md-body .md-h3 {
+  font-size: 14px;
+}
+
+.md-body .md-h4 {
+  font-size: 13.5px;
+  color: var(--text-body);
+}
+
+.md-body .md-h:first-child {
+  margin-top: 0;
+}
+
+.md-body .md-p {
+  margin: 6px 0;
+}
+
+.md-body .md-hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+
+.md-body .md-quote {
+  margin: 10px 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--border);
+  background: var(--bg-sunken);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  color: var(--text-body);
+}
+
+.md-body .md-quote > :first-child {
+  margin-top: 0;
+}
+
+.md-body .md-quote > :last-child {
+  margin-bottom: 0;
+}
+
+.md-body .md-list {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+}
+
+.md-body .md-list > li {
+  margin: 6px 0;
+}
+
+.md-body .md-sublist {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+  list-style-type: disc;
+}
+
+.md-body .md-sublist > li {
+  margin: 3px 0;
+  color: var(--text-body);
+}
+
+.md-body .md-task-list {
+  list-style: none;
+  padding-left: 2px;
+}
+
+.md-body .md-task-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.md-body .md-check {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  margin-top: 4px;
+  border-radius: 3px;
+  border: 1.5px solid var(--text-muted);
+  background: var(--surface);
+  position: relative;
+}
+
+.md-body .md-check[data-checked='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.md-body .md-check[data-checked='true']::after {
+  content: '';
+  position: absolute;
+  left: 3.5px;
+  top: 1px;
+  width: 4px;
+  height: 7px;
+  border: solid var(--on-accent);
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+
+.md-body .md-task-body {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.md-body .md-inline {
+  padding: 1px 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface-card);
+  font-size: 12.5px;
+}
+
+.md-body .md-code {
+  margin: 8px 0;
+  padding: var(--s-sm);
+  border-radius: var(--r-sm);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.md-body .md-embed {
+  margin: 10px 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+
+.md-body .md-embed-label {
+  padding: 4px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-card);
+}
+
+.md-body .md-embed-body {
+  padding: 12px 16px;
+}
+
+.md-body .md-table-wrap {
+  margin: 10px 0 14px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+}
+
+.md-body .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-body .md-table th,
+.md-body .md-table td {
+  padding: 7px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+
+.md-body .md-table thead th {
+  background: var(--bg-sunken);
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.md-body .md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.md-body .md-table tbody tr:hover {
+  background: var(--surface-soft);
+}
+
+/* ============================================================================
+ * 统一弹窗视觉体系（.fz-dialog）
+ * 借鉴 Linear / Vercel Geist / Stripe 开发者弹窗规范：
+ * 顶线 Header + 呼吸感 Body + 柔和凹槽分组卡片（.fz-group）+ 浅底顶线 Footer
+ * ============================================================================ */
+.el-dialog.fz-dialog {
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.el-dialog.fz-dialog .el-dialog__headerbtn {
+  display: none;
+}
+
+.el-dialog.fz-dialog .el-dialog__header {
+  padding: 18px 24px 15px;
+  margin-right: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.el-dialog.fz-dialog .el-dialog__body {
+  padding: 20px 24px;
+}
+
+.el-dialog.fz-dialog .el-dialog__footer {
+  padding: 14px 24px;
+  background: var(--bg-sunken);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.el-dialog.fz-dialog .el-dialog__footer .el-button {
+  margin-left: 0;
+  height: 36px;
+  padding: 0 20px;
+  border-radius: var(--r-pill);
+}
+
+.el-dialog.fz-dialog .el-form-item {
+  --el-form-item-margin-bottom: 14px;
+}
+
+.el-dialog.fz-dialog .el-form-item:last-child {
+  --el-form-item-margin-bottom: 0;
+  margin-bottom: 0;
+}
+
+.el-dialog.fz-dialog .el-form-item__label {
+  margin-bottom: 6px;
+  padding: 0;
+  line-height: 1.35;
+  height: auto;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-body);
+}
+
+.el-dialog.fz-dialog .el-input:not(.el-input--small) .el-input__wrapper,
+.el-dialog.fz-dialog .el-select:not(.el-select--small) .el-select__wrapper {
+  min-height: 38px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+}
+
+.el-dialog.fz-dialog .el-textarea__inner {
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.el-dialog.fz-dialog .el-input__count {
+  color: var(--text-muted);
+  background: transparent;
+}
+
+/* 弹窗统一头部（标题 + 右上角圆形关闭按钮） */
+.fz-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.fz-dialog-head-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.fz-dialog-title {
+  font-size: 16px;
+  font-weight: 640;
+  line-height: 1.25;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.fz-dialog-close {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-muted);
+  padding: 0;
+  margin-left: auto;
+  transition:
+    background 0.15s var(--ease-out),
+    color 0.15s var(--ease-out);
+}
+
+.fz-dialog-close:hover {
+  background: var(--bg-sunken);
+  color: var(--text);
+}
+
+.fz-dialog-close svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* 弹窗内分组卡片（柔和浅凹槽 + 清晰边框，内嵌控件还原纯色表面） */
+.fz-group-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.fz-group {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+}
+
+.fz-group .el-input__wrapper,
+.el-dialog.fz-dialog .fz-group .el-select__wrapper,
+.fz-group .el-textarea__inner {
+  background-color: var(--surface);
+}
+
+.fz-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  min-height: 24px;
+}
+
+.fz-group-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fz-group-title {
+  font-size: 13px;
+  font-weight: 640;
+  line-height: 1.3;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* 字段标签同行附带圆圈问号 */
+.fz-label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* 紧凑双态胶囊分段开关（用于分组标题栏右侧，消除空行浪费） */
+.fz-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--r-sm);
+  background: var(--surface-card);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.fz-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 5px 10px;
+  border-radius: calc(var(--r-sm) - 2px);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.16s var(--ease-out),
+    color 0.16s var(--ease-out),
+    box-shadow 0.16s var(--ease-out);
+}
+
+.fz-seg-btn:hover:not(.active) {
+  color: var(--text);
+}
+
+.fz-seg-btn.active {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+/* 卡片头部与下方表格/图表之间的标准分隔条（标题 + 问号提示 + 精简副标题 + 右侧操作） */
+.panel-head-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-md);
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.panel-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.panel-head-title .section-title {
+  margin: 0;
+}
+
+.panel-head-sub {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+/* ============================================================================
+ * 全站切换类控件与容器统一过渡动效（GPU translate3d + opacity，尊重降级偏好）
+ * ============================================================================ */
+
+/* 内容面板平滑淡入位移切换（搭配 <Transition name="fz-swap" mode="out-in">） */
+.fz-swap-enter-active,
+.fz-swap-leave-active {
+  transition:
+    opacity 0.18s var(--ease-out),
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fz-swap-enter-from {
+  opacity: 0;
+  transform: translate3d(0, 5px, 0);
+}
+
+.fz-swap-leave-to {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
+}
+
+/* 方向感步骤切换（向导 Step 1 ↔ Step 2） */
+.fz-step-next-enter-active,
+.fz-step-next-leave-active,
+.fz-step-prev-enter-active,
+.fz-step-prev-leave-active {
+  transition:
+    opacity 0.2s var(--ease-out),
+    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.fz-step-next-enter-from {
+  opacity: 0;
+  transform: translate3d(14px, 0, 0);
+}
+
+.fz-step-next-leave-to {
+  opacity: 0;
+  transform: translate3d(-12px, 0, 0);
+}
+
+.fz-step-prev-enter-from {
+  opacity: 0;
+  transform: translate3d(-14px, 0, 0);
+}
+
+.fz-step-prev-leave-to {
+  opacity: 0;
+  transform: translate3d(12px, 0, 0);
+}
+
+/* 通用按钮与表单切换控件微动效（悬停色平滑 + 按压轻反馈） */
+.el-button {
+  transition:
+    background-color 0.18s var(--ease-out),
+    border-color 0.18s var(--ease-out),
+    color 0.18s var(--ease-out),
+    box-shadow 0.18s var(--ease-out),
+    transform 0.14s var(--ease-out);
+}
+
+.el-button:active:not(.is-disabled):not(.is-loading) {
+  transform: scale(0.975);
+}
+
+/* 禁用态主按钮保持清晰的低对比墨灰文字与浅灰描边，避免白字压浅灰难以辨认 */
+.el-button--primary.is-disabled,
+.el-button--primary.is-disabled:hover {
+  background-color: var(--bg-sunken);
+  border-color: var(--border);
+  color: var(--text-soft);
+}
+
+.el-radio-button__inner {
+  transition:
+    background-color 0.2s var(--ease-out),
+    border-color 0.2s var(--ease-out),
+    color 0.2s var(--ease-out),
+    box-shadow 0.2s var(--ease-out),
+    transform 0.14s var(--ease-out);
+}
+
+.el-radio-button:active:not(.is-disabled) .el-radio-button__inner {
+  transform: scale(0.97);
+}
+
+.el-tabs__item {
+  transition:
+    color 0.2s var(--ease-out),
+    transform 0.14s var(--ease-out);
+}
+
+.el-tabs__active-bar {
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.26s cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+.el-switch__core {
+  transition:
+    border-color 0.22s var(--ease-out),
+    background-color 0.22s var(--ease-out);
+}
+
+.el-switch__core .el-switch__action {
+  transition:
+    left 0.24s cubic-bezier(0.34, 1.28, 0.64, 1),
+    margin-left 0.24s cubic-bezier(0.34, 1.28, 0.64, 1),
+    transform 0.16s var(--ease-out);
+}
+
+.el-checkbox__inner,
+.el-radio__inner {
+  transition:
+    background-color 0.18s var(--ease-out),
+    border-color 0.18s var(--ease-out),
+    transform 0.14s var(--ease-out);
+}
+
+.el-checkbox:active:not(.is-disabled) .el-checkbox__inner,
+.el-radio:active:not(.is-disabled) .el-radio__inner {
+  transform: scale(0.92);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fz-swap-enter-active,
+  .fz-swap-leave-active,
+  .fz-step-next-enter-active,
+  .fz-step-next-leave-active,
+  .fz-step-prev-enter-active,
+  .fz-step-prev-leave-active,
+  .el-button,
+  .el-radio-button__inner,
+  .el-tabs__item,
+  .el-tabs__active-bar,
+  .el-switch__core,
+  .el-switch__core .el-switch__action,
+  .el-checkbox__inner,
+  .el-radio__inner {
+    transition: none !important;
+  }
 }

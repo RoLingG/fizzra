@@ -58,11 +58,30 @@ function preflightGuide(item: BlockedAnalyzer): ResolvedToolGuide {
   <!-- 自建弹窗而非 ElMessageBox：后者仅支持两个按钮，无法容纳警示、卡片和命令块 -->
   <el-dialog
     v-model="visible"
-    :title="t('project.preflightTitle')"
     width="600px"
-    class="dialog-centered"
+    class="fz-dialog"
+    align-center
+    append-to-body
+    :show-close="false"
     :close-on-click-modal="false"
   >
+    <template #header="{ titleId, titleClass }">
+      <div class="fz-dialog-head">
+        <span :id="titleId" :class="titleClass" class="fz-dialog-title">
+          {{ t('project.preflightTitle') }}
+        </span>
+        <button
+          type="button"
+          class="fz-dialog-close"
+          :aria-label="t('common.close')"
+          @click="visible = false"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+    </template>
     <div class="preflight">
       <aside class="notice notice-warn">
         <span class="notice-mark" aria-hidden="true">

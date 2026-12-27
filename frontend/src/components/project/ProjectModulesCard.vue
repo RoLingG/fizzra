@@ -7,6 +7,8 @@ import { useI18n } from 'vue-i18n'
 import { projectApi, reportError } from '@/api/client'
 import type { ProjectKind, ProjectModule } from '@/api/types'
 import { isExplicitModules, projectFramework } from '@/api/format'
+import HelpTip from '@/components/HelpTip.vue'
+import SegmentedSwitch from '@/components/SegmentedSwitch.vue'
 import ProjectModulesEditor from '@/components/project/ProjectModulesEditor.vue'
 
 const props = defineProps<{
@@ -30,6 +32,10 @@ const draftModules = ref<ProjectModule[]>([])
 
 const hasLocalPath = computed(() => Boolean(props.localPath?.trim()))
 const hasExplicitSavedModules = computed(() => isExplicitModules(props.modules))
+const frameworkOptions = computed(() => [
+  { value: '' as ProjectKind, label: t('project.frameworkPlainGo') },
+  { value: 'wails' as ProjectKind, label: t('project.frameworkWails') },
+])
 
 // cloneModules 深拷贝模块列表并补全默认路径、语言与框架字段，避免直接修改 props
 function cloneModules(list?: ProjectModule[] | null): ProjectModule[] {
@@ -184,35 +190,29 @@ function onChangeKind(value: string | number | boolean | undefined) {
       <div v-if="language === 'go' && !hasExplicitSavedModules" class="framework-row">
         <div class="label-with-help">
           <span class="setting-label">{{ t('project.frameworkLabel') }}</span>
-          <el-tooltip
-            placement="top"
-            :content="t('project.frameworkHint')"
-            popper-class="settings-help-popper"
-          >
-            <button type="button" class="help-dot" :aria-label="t('project.frameworkHint')">?</button>
-          </el-tooltip>
+          <HelpTip :content="t('project.frameworkHint')" />
         </div>
-        <el-radio-group
+        <SegmentedSwitch
           :model-value="kind"
-          size="small"
+          :options="frameworkOptions"
+          tone="accent"
           :disabled="savingKind"
-          class="row-control"
+          :aria-label="t('project.frameworkLabel')"
           @change="onChangeKind"
-        >
-          <el-radio-button value="">{{ t('project.frameworkPlainGo') }}</el-radio-button>
-          <el-radio-button value="wails">{{ t('project.frameworkWails') }}</el-radio-button>
-        </el-radio-group>
+        />
       </div>
 
-      <div v-if="draftModules.length === 0" class="single-mode-strip">
-        <span class="single-mode-text">
-          {{
-            t('project.modulesSingleShort', {
-              language: t(`projectsView.language_${language || 'go'}`),
-            })
-          }}
-        </span>
-      </div>
+      <Transition name="fz-swap">
+        <div v-if="draftModules.length === 0" class="single-mode-strip">
+          <span class="single-mode-text">
+            {{
+              t('project.modulesSingleShort', {
+                language: t(`projectsView.language_${language || 'go'}`),
+              })
+            }}
+          </span>
+        </div>
+      </Transition>
 
       <div class="modules-editor-wrap">
         <ProjectModulesEditor
@@ -225,19 +225,21 @@ function onChangeKind(value: string | number | boolean | undefined) {
         />
       </div>
 
-      <div v-if="modulesDirty" class="modules-save-bar">
-        <el-button
-          type="primary"
-          size="small"
-          :loading="savingModules"
-          @click="submitModules"
-        >
-          {{ t('project.modulesSave') }}
-        </el-button>
-        <el-button size="small" :disabled="savingModules" @click="resetModulesDraft">
-          {{ t('common.cancel') }}
-        </el-button>
-      </div>
+      <Transition name="fz-swap">
+        <div v-if="modulesDirty" class="modules-save-bar">
+          <el-button
+            type="primary"
+            size="small"
+            :loading="savingModules"
+            @click="submitModules"
+          >
+            {{ t('project.modulesSave') }}
+          </el-button>
+          <el-button size="small" :disabled="savingModules" @click="resetModulesDraft">
+            {{ t('common.cancel') }}
+          </el-button>
+        </div>
+      </Transition>
     </div>
   </section>
 </template>

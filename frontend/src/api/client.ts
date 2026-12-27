@@ -4,6 +4,14 @@ import { ElMessage } from 'element-plus'
 import { i18n } from '@/locales'
 
 import type {
+  AIAnalysisMode,
+  AIInsight,
+  AIInsightEnvelope,
+  AIProjectPrefs,
+  AIPromptPack,
+  AIPromptPackQuery,
+  AIProvider,
+  AIProviderList,
   Analysis,
   AnalysisDetail,
   AnalyzerReadiness,
@@ -19,6 +27,7 @@ import type {
   ProjectSummary,
   QualityGate,
   Rule,
+  SaveAIProviderInput,
   ScanPreflight,
   SystemInfo,
   TrendPoint,
@@ -340,6 +349,174 @@ export const ruleApi = {
   async toggle(id: string, enabled: boolean): Promise<Rule> {
     const { data } = await http.post<Envelope<Rule>>(`/rules/${encodeURIComponent(id)}/toggle`, { enabled })
     return unwrap(data)
+  },
+}
+
+interface AIStreamHandlers {
+  onDelta: (text: string) => void
+  onDone: (insight: AIInsight) => void
+  onError: (message: string) => void
+}
+
+/** 使用原生 fetch 消费后端只读 AI SSE 流，支持 AbortController 随时中止 */
+async function consumeAiStream(
+  path: string,
+  body: { providerId?: string; lang?: string; mode?: AIAnalysisMode; attachOnly?: boolean },
+  handlers: AIStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch(`/api/v1${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!response.ok || !response.body) {
+    handlers.onError(`HTTP ${response.status}`)
+    return
+  }
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let currentEvent = 'message'
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() ?? ''
+
+    for (const rawLine of lines) {
+      const line = rawLine.trimEnd()
+      if (line === '') {
+        currentEvent = 'message'
+        continue
+      }
+      if (line.startsWith('event:')) {
+        currentEvent = line.slice(6).trim()
+        continue
+      }
+      if (!line.startsWith('data:')) continue
+      const payloadText = line.slice(5).trim()
+      if (!payloadText) continue
+      try {
+        const parsed = JSON.parse(payloadText) as { text?: string; insight?: AIInsight; message?: string }
+        if (currentEvent === 'delta' && parsed.text) {
+          handlers.onDelta(parsed.text)
+        } else if (currentEvent === 'done' && parsed.insight) {
+          handlers.onDone(parsed.insight)
+        } else if (currentEvent === 'error') {
+          handlers.onError(parsed.message || 'AI request failed')
+        }
+      } catch {
+        // 忽略非 JSON 心跳行
+      }
+    }
+  }
+}
+
+export const aiApi = {
+  async listProviders(): Promise<AIProviderList> {
+    const { data } = await http.get<Envelope<AIProviderList>>('/ai/providers')
+    return unwrap(data)
+  },
+
+  async createProvider(input: SaveAIProviderInput): Promise<AIProvider> {
+    const { data } = await http.post<Envelope<AIProvider>>('/ai/providers', input)
+    return unwrap(data)
+  },
+
+  async updateProvider(id: string, input: SaveAIProviderInput): Promise<AIProvider> {
+    const { data } = await http.put<Envelope<AIProvider>>(`/ai/providers/${encodeURIComponent(id)}`, input)
+    return unwrap(data)
+  },
+
+  async deleteProvider(id: string): Promise<void> {
+    await http.delete(`/ai/providers/${encodeURIComponent(id)}`)
+  },
+
+  async testProvider(id: string): Promise<void> {
+    await http.post(`/ai/providers/${encodeURIComponent(id)}/test`)
+  },
+
+  async listModels(input: {
+    providerId?: string
+    protocol: string
+    baseUrl: string
+    apiKey?: string
+  }): Promise<string[]> {
+    const { data } = await http.post<Envelope<{ models: string[] }>>('/ai/models', input)
+    return unwrap(data)?.models ?? []
+  },
+
+  async getProjectPrefs(projectId: string): Promise<AIProjectPrefs> {
+    const { data } = await http.get<Envelope<AIProjectPrefs>>(`/projects/${encodeURIComponent(projectId)}/ai/prefs`)
+    return unwrap(data)
+  },
+
+  async saveProjectPrefs(projectId: string, prefs: AIProjectPrefs): Promise<AIProjectPrefs> {
+    const { data } = await http.put<Envelope<AIProjectPrefs>>(
+      `/projects/${encodeURIComponent(projectId)}/ai/prefs`,
+      prefs,
+    )
+    return unwrap(data)
+  },
+
+  async getPromptPack(analysisId: string, query: AIPromptPackQuery = {}): Promise<AIPromptPack> {
+    const params: Record<string, string | number> = {}
+    if (query.severities?.length) params.severities = query.severities.join(',')
+    if (query.newOnly) params.newOnly = 'true'
+    if (query.includeTransitive) params.includeTransitive = 'true'
+    if (query.limit) params.limit = query.limit
+    if (query.lang) params.lang = query.lang
+    const { data } = await http.get<Envelope<AIPromptPack>>(
+      `/analyses/${encodeURIComponent(analysisId)}/ai/prompt-pack`,
+      { params },
+    )
+    return unwrap(data)
+  },
+
+  async getAnalysisSummary(analysisId: string, mode?: AIAnalysisMode): Promise<AIInsightEnvelope> {
+    const { data } = await http.get<Envelope<AIInsightEnvelope>>(
+      `/analyses/${encodeURIComponent(analysisId)}/ai/summary`,
+      { params: mode ? { mode } : undefined },
+    )
+    return unwrap(data)
+  },
+
+  streamAnalysisSummary(
+    analysisId: string,
+    opts: { providerId?: string; lang?: string; mode?: AIAnalysisMode; attachOnly?: boolean },
+    handlers: AIStreamHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return consumeAiStream(`/analyses/${encodeURIComponent(analysisId)}/ai/summary`, opts, handlers, signal)
+  },
+
+  async cancelAnalysisSummary(analysisId: string, mode?: AIAnalysisMode): Promise<void> {
+    await http.post(`/analyses/${encodeURIComponent(analysisId)}/ai/summary/cancel`, { mode })
+  },
+
+  async getIssueExplain(issueId: string): Promise<AIInsightEnvelope> {
+    const { data } = await http.get<Envelope<AIInsightEnvelope>>(
+      `/issues/${encodeURIComponent(issueId)}/ai/explain`,
+    )
+    return unwrap(data)
+  },
+
+  streamIssueExplain(
+    issueId: string,
+    opts: { providerId?: string; lang?: string; attachOnly?: boolean },
+    handlers: AIStreamHandlers,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return consumeAiStream(`/issues/${encodeURIComponent(issueId)}/ai/explain`, opts, handlers, signal)
+  },
+
+  async cancelIssueExplain(issueId: string): Promise<void> {
+    await http.post(`/issues/${encodeURIComponent(issueId)}/ai/explain/cancel`)
   },
 }
 

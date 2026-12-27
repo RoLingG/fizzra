@@ -206,3 +206,35 @@ fizzra report --project my-app --lang zh --output 报告.html
 fizzra ci services/api --format json --output api.json
 fizzra ci services/web --format json --output web.json
 ```
+
+## `fizzra mcp`（AI 编程代理 MCP Server）
+
+将 Fizzra 作为标准 stdio MCP Server 接入 Claude Code、Codex、Cursor、GoLand AI 等编码代理，提供确定性扫描、结构化问题查询、源码上下文读取与定向复扫裁判（日志固定写 `stderr`，不污染 `stdout` JSON-RPC 协议流）：
+
+```bash
+fizzra mcp              # 启动 stdio MCP Server
+fizzra mcp --offline    # 离线模式启动（禁止分析器联网）
+```
+
+在 MCP 客户端配置中只需注册单二进制路径即可：
+
+```json
+{
+  "mcpServers": {
+    "fizzra": {
+      "command": "fizzra",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+暴露的 5 个核心工具与 1 条内置工作流 Prompt（`fizzra_fix_workflow`）：
+
+| 名称 | 作用 |
+|---|---|
+| `fizzra_scan` | 对本地目录或已注册项目执行确定性扫描，返回评分、门禁与跳过/失败明细 |
+| `fizzra_list_issues` | 按严重度、分析器、规则、文件、状态与 `newOnly` 精确筛选问题 |
+| `fizzra_get_issue` | 获取单条问题的完整诊断上下文、带行号安全源码窗口（防越界与 `.env`/密钥过滤）及同文件关联问题 |
+| `fizzra_verify` | 改码后仅重跑受影响的分析器做客观复扫裁判，不覆盖看板完整扫描基线，坚持不假通过 |
+| `fizzra_gate_status` | 返回质量门禁各项阈值与当前实际违例清单 |

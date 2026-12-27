@@ -53,6 +53,10 @@ type Service struct {
 	// 只靠 config 内部的锁不够：并发两次 Set 会各自读到同一份旧值，后写的把先写的
 	// 覆盖掉，数据库里也会留下对方刚写的那一版
 	settingsMu sync.Mutex
+
+	// aiJobsMu 保护按需初始化的后台只读 AI 任务中心
+	aiJobsMu sync.Mutex
+	aiJobs   *aiJobHub
 }
 
 // Enqueuer 把一次分析提交到任务队列

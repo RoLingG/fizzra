@@ -8,6 +8,7 @@ import { reportError, ruleApi } from '@/api/client'
 import type { Rule, Severity } from '@/api/types'
 import { SEVERITY_ORDER } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
+import HelpTip from '@/components/HelpTip.vue'
 
 const props = defineProps<{
   open: boolean
@@ -153,13 +154,17 @@ async function save() {
     <el-dialog
       v-model="visible"
       :title="editingId ? t('rulesView.editTitle') : t('rulesView.newTitle')"
-      width="880px"
+      width="860px"
+      class="fz-dialog"
+      align-center
+      append-to-body
+      :show-close="false"
       :close-on-click-modal="false"
     >
       <template #header="{ titleId, titleClass }">
-        <div class="dialog-head">
-          <div class="dialog-head-main">
-            <span :id="titleId" :class="titleClass" class="dialog-title">
+        <div class="fz-dialog-head">
+          <div class="fz-dialog-head-main">
+            <span :id="titleId" :class="titleClass" class="fz-dialog-title">
               {{ editingId ? t('rulesView.editTitle') : t('rulesView.newTitle') }}
             </span>
             <label class="dialog-enabled">
@@ -171,7 +176,7 @@ async function save() {
           </div>
           <button
             type="button"
-            class="dialog-close"
+            class="fz-dialog-close"
             :aria-label="t('common.close')"
             @click="visible = false"
           >
@@ -184,91 +189,116 @@ async function save() {
 
       <el-form ref="formRef" :model="form" :rules="formRules" label-position="top" class="rule-form">
         <div class="rule-columns">
-          <!-- 左栏：规则标识与修复建议 -->
-          <div class="rule-col rule-col-meta">
-            <div class="section-head">
-              <span class="section-title">{{ t('rulesView.sectionBasic') }}</span>
-              <span class="section-note">{{ t('rulesView.sectionBasicNote') }}</span>
+          <!-- 左栏：两个柔和分组卡片，分别承载规则标识与修复建议 -->
+          <div class="rule-col fz-group-stack">
+            <div class="fz-group">
+              <div class="fz-group-head">
+                <div class="fz-group-title-wrap">
+                  <span class="fz-group-title">{{ t('rulesView.sectionBasic') }}</span>
+                  <HelpTip :content="t('rulesView.sectionBasicNote')" />
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <el-form-item :label="t('rulesView.formName')" prop="name">
+                  <el-input
+                    v-model="form.name"
+                    :disabled="editingId !== null"
+                    :placeholder="t('rulesView.phName')"
+                  />
+                </el-form-item>
+                <el-form-item :label="t('rulesView.formSeverity')" prop="severity">
+                  <el-select v-model="form.severity" class="full">
+                    <el-option v-for="sev in SEVERITY_ORDER" :key="sev" :label="severityLabel(sev)" :value="sev" />
+                  </el-select>
+                </el-form-item>
+              </div>
+
+              <el-form-item :label="t('rulesView.formMessage')">
+                <el-input v-model="form.message" :placeholder="t('rulesView.phMessage')" />
+              </el-form-item>
             </div>
 
-            <div class="grid-2">
-              <el-form-item :label="t('rulesView.formName')" prop="name">
+            <div class="fz-group rule-advice-card">
+              <div class="fz-group-head">
+                <div class="fz-group-title-wrap">
+                  <span class="fz-group-title">{{ t('rulesView.formAdvice') }}</span>
+                  <HelpTip :content="t('rulesView.sectionAdviceNote')" />
+                </div>
+              </div>
+
+              <el-form-item class="advice-item">
                 <el-input
-                  v-model="form.name"
-                  :disabled="editingId !== null"
-                  :placeholder="t('rulesView.phName')"
+                  v-model="form.advice"
+                  type="textarea"
+                  :rows="4"
+                  resize="none"
+                  :placeholder="t('rulesView.phAdvice')"
                 />
               </el-form-item>
-              <el-form-item :label="t('rulesView.formSeverity')" prop="severity">
-                <el-select v-model="form.severity" class="full">
-                  <el-option v-for="sev in SEVERITY_ORDER" :key="sev" :label="severityLabel(sev)" :value="sev" />
-                </el-select>
-              </el-form-item>
             </div>
-
-            <el-form-item :label="t('rulesView.formMessage')">
-              <el-input v-model="form.message" :placeholder="t('rulesView.phMessage')" />
-            </el-form-item>
-
-            <div class="section-head section-gap">
-              <span class="section-title">{{ t('rulesView.formAdvice') }}</span>
-              <span class="section-note">{{ t('rulesView.sectionAdviceNote') }}</span>
-            </div>
-
-            <el-form-item class="advice-item">
-              <el-input
-                v-model="form.advice"
-                type="textarea"
-                :rows="4"
-                resize="none"
-                :placeholder="t('rulesView.phAdvice')"
-              />
-            </el-form-item>
           </div>
 
-          <!-- 右栏：独立浅凹槽代码区，集中编辑正则与路径过滤 -->
-          <div class="rule-col rule-col-match">
-            <div class="section-head">
-              <span class="section-title">{{ t('rulesView.sectionMatch') }}</span>
-              <span class="section-note">{{ t('rulesView.sectionMatchNote') }}</span>
+          <!-- 右栏：匹配规则与路径范围卡片，次要说明收纳进圆圈问号悬停提示 -->
+          <div class="rule-col fz-group">
+            <div class="fz-group-head">
+              <div class="fz-group-title-wrap">
+                <span class="fz-group-title">{{ t('rulesView.sectionMatch') }}</span>
+                <HelpTip :content="t('rulesView.sectionMatchNote')" />
+              </div>
             </div>
 
-            <el-form-item :label="t('rulesView.formPatterns')" required>
+            <el-form-item required>
+              <template #label>
+                <span class="fz-label-inline">
+                  <span>{{ t('rulesView.formPatterns') }}</span>
+                  <HelpTip :content="t('rulesView.hintPatterns')" />
+                </span>
+              </template>
               <el-input
                 v-model="form.patterns"
                 type="textarea"
                 class="mono-input"
-                :rows="4"
+                :rows="5"
                 resize="none"
                 :placeholder="t('rulesView.phPatterns')"
                 @blur="validatePatterns"
               />
               <div v-if="patternError" class="error">{{ patternError }}</div>
-              <div v-else class="field-hint muted">{{ t('rulesView.hintPatterns') }}</div>
             </el-form-item>
 
             <div class="grid-2 scope-grid">
-              <el-form-item :label="t('rulesView.formPaths')" class="last-item">
+              <el-form-item class="last-item">
+                <template #label>
+                  <span class="fz-label-inline">
+                    <span>{{ t('rulesView.formPaths') }}</span>
+                    <HelpTip :content="t('rulesView.hintPaths')" />
+                  </span>
+                </template>
                 <el-input
                   v-model="form.paths"
                   type="textarea"
                   class="mono-input"
-                  :rows="3"
+                  :rows="4"
                   resize="none"
                   placeholder="**/*.go"
                 />
-                <div class="field-hint muted">{{ t('rulesView.hintPaths') }}</div>
               </el-form-item>
-              <el-form-item :label="t('rulesView.formExclude')" class="last-item">
+              <el-form-item class="last-item">
+                <template #label>
+                  <span class="fz-label-inline">
+                    <span>{{ t('rulesView.formExclude') }}</span>
+                    <HelpTip :content="t('rulesView.hintExclude')" />
+                  </span>
+                </template>
                 <el-input
                   v-model="form.exclude"
                   type="textarea"
                   class="mono-input"
-                  :rows="3"
+                  :rows="4"
                   resize="none"
                   placeholder="**/*_test.go"
                 />
-                <div class="field-hint muted">{{ t('rulesView.hintExclude') }}</div>
               </el-form-item>
             </div>
           </div>
@@ -292,8 +322,8 @@ async function save() {
 
 .rule-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-  gap: 20px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+  gap: 16px;
   align-items: stretch;
 }
 
@@ -303,15 +333,26 @@ async function save() {
   min-width: 0;
 }
 
-.rule-col-meta {
-  padding: 2px 0;
+.rule-advice-card {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
 }
 
-.rule-col-match {
-  padding: 16px 18px;
-  border-radius: var(--r-md);
-  background: var(--bg-sunken);
-  border: 1px solid var(--border);
+.rule-advice-card .advice-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.rule-advice-card .advice-item :deep(.el-form-item__content) {
+  flex: 1;
+  display: flex;
+}
+
+.rule-advice-card .advice-item :deep(.el-textarea),
+.rule-advice-card .advice-item :deep(.el-textarea__inner) {
+  height: 100%;
 }
 
 .grid-2 {
@@ -321,26 +362,34 @@ async function save() {
 }
 
 .scope-grid {
+  flex: 1;
   margin-top: 2px;
+  align-items: stretch;
+}
+
+.scope-grid .last-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.scope-grid .last-item :deep(.el-form-item__content) {
+  flex: 1;
+  display: flex;
+}
+
+.scope-grid .last-item :deep(.el-textarea),
+.scope-grid .last-item :deep(.el-textarea__inner) {
+  height: 100%;
+  min-height: 92px;
 }
 
 .full {
   width: 100%;
 }
 
-:deep(.el-form-item__content) {
-  column-gap: 8px;
-}
-
 .advice-item,
 .last-item {
   margin-bottom: 0 !important;
-}
-
-.field-hint {
-  font-size: 12px;
-  line-height: 1.45;
-  margin-top: 6px;
 }
 
 .error {
@@ -350,33 +399,11 @@ async function save() {
   line-height: 1.45;
 }
 
-.dialog-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.dialog-head-main {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex: 1;
-  min-width: 0;
-}
-
-.dialog-title {
-  font-size: 17px;
-  font-weight: 640;
-  line-height: 1.2;
-  white-space: nowrap;
-  color: var(--text);
-}
-
 .dialog-enabled {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 10px 4px 6px;
+  padding: 3px 10px 3px 6px;
   border-radius: var(--r-pill);
   background: var(--bg-sunken);
   border: 1px solid var(--border);
@@ -393,138 +420,16 @@ async function save() {
   white-space: nowrap;
 }
 
-.dialog-close {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  cursor: pointer;
-  color: var(--text-muted);
-  padding: 0;
-  margin-left: auto;
-  transition:
-    background 0.15s var(--ease-out),
-    color 0.15s var(--ease-out);
-}
-
-.dialog-close:hover {
-  background: var(--bg-sunken);
-  color: var(--text);
-}
-
-.dialog-close svg {
-  width: 18px;
-  height: 18px;
-}
-
-.section-head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: 12px;
-}
-
-.section-gap {
-  margin-top: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-
-.section-title {
-  font-size: 14px;
-  font-weight: 640;
-  line-height: 1.3;
-  color: var(--text);
-}
-
-.section-note {
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--text-muted);
-}
-
-:deep(.el-dialog__headerbtn) {
-  display: none;
-}
-
-:deep(.el-dialog__header) {
-  padding: 18px 24px 14px;
-  margin-right: 0;
-  border-bottom: 1px solid var(--border);
-}
-
-:deep(.el-dialog__body) {
-  padding: 20px 24px;
-}
-
-:deep(.el-dialog__footer) {
-  padding: 14px 24px 18px;
-  border-top: 1px solid var(--border);
-}
-
-:deep(.el-overlay-dialog) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-}
-
-:deep(.el-dialog) {
-  margin: 0;
-  max-width: calc(100vw - 48px);
-  max-height: calc(100vh - 48px);
-  box-shadow: var(--shadow-lg);
-}
-
-:deep(.el-dialog .el-form-item) {
-  --el-form-item-margin-bottom: 12px;
-}
-
-:deep(.el-dialog .el-form-item__label) {
-  margin-bottom: 6px;
-  line-height: 1.35;
-  height: auto;
-  font-size: 13px;
-}
-
-:deep(.el-dialog .el-input__wrapper),
-:deep(.el-dialog .el-select__wrapper) {
-  min-height: 38px;
-  padding: 0 12px;
-  border-radius: var(--r-sm);
-}
-
-:deep(.el-dialog .el-input__inner) {
-  font-size: 13.5px;
-}
-
-:deep(.el-dialog .el-textarea__inner) {
-  padding: 9px 12px;
-  border-radius: var(--r-sm);
-  font-size: 13.5px;
-  line-height: 1.5;
-}
-
 .mono-input :deep(.el-textarea__inner) {
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.55;
-  background: var(--surface);
-}
-
-:deep(.el-dialog .el-button) {
-  height: 38px;
-  padding: 0 22px;
-  border-radius: var(--r-pill);
 }
 
 @media (max-width: 860px) {
   .rule-columns {
     grid-template-columns: 1fr;
-    gap: 16px;
+    gap: 14px;
   }
 }
 

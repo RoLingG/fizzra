@@ -54,7 +54,9 @@ function meterWidth(value: number, max: number): number {
 </script>
 
 <template>
-  <el-empty v-if="!metrics || !metrics.files" :description="t('project.noMetrics')" />
+  <div v-if="!metrics || !metrics.files" data-tab="metrics" v-reveal>
+    <el-empty :description="t('project.noMetrics')" />
+  </div>
   <div v-else data-tab="metrics" class="overview" v-reveal>
     <section class="card panel stagger-item" :style="{ '--i': 0 }">
       <h3 class="section-title">{{ t('project.size') }}</h3>
@@ -278,6 +280,11 @@ function meterWidth(value: number, max: number): number {
 .sub {
   font-size: 12px;
   margin: 0 0 12px;
+}
+
+.panel > .sub:not(:last-child) {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
 }
 
 .breakdown,

@@ -74,11 +74,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
       - name: Build and verify
-        run: npm run build
+        run: npm run verify
 
       - name: Verify the assets landed in the embed directory
         run: test -f ../backend/internal/web/dist/index.html
@@ -112,7 +109,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm --prefix frontend ci
 
-      - name: Build the dashboard
+      - name: Build the dashboard (full verification)
+        env:
+          FIZZRA_EMBED_VERIFY: '1'
         run: go generate ./backend/internal/web/...
 
       - name: Build the self-contained binaries

@@ -10,8 +10,10 @@ import type { AnalyzerOption, AnalyzerReadiness } from '@/api/types'
 import { useSystemStore } from '@/stores/system'
 import AnalyzerGridPanel from '@/components/system/AnalyzerGridPanel.vue'
 import AnalyzerSettingsDrawer from '@/components/system/AnalyzerSettingsDrawer.vue'
+import AiProvidersPanel from '@/components/system/AiProvidersPanel.vue'
 import CiTemplateCard from '@/components/system/CiTemplateCard.vue'
 import DirBrowserDialog from '@/components/system/DirBrowserDialog.vue'
+import HelpTip from '@/components/HelpTip.vue'
 import MissingToolsPanel from '@/components/system/MissingToolsPanel.vue'
 import ToolChannelsPanel from '@/components/system/ToolChannelsPanel.vue'
 
@@ -199,7 +201,11 @@ onMounted(async () => {
     </div>
     <template v-if="info">
       <section class="card panel" v-reveal>
-        <h2 class="section-title">{{ t('system.server') }}</h2>
+        <div class="panel-head-bar">
+          <div class="panel-head-title">
+            <h2 class="section-title">{{ t('system.server') }}</h2>
+          </div>
+        </div>
         <dl class="kv">
           <dt>{{ t('system.version') }}</dt>
           <dd class="mono">{{ info.version }}</dd>
@@ -220,28 +226,48 @@ onMounted(async () => {
         </dl>
       </section>
 
-      <section class="card panel" v-reveal>
-        <h2 class="section-title">{{ t('system.networkHeading') }}</h2>
-        <el-form label-position="top">
-          <el-form-item :label="t('system.offlineLabel')">
-            <el-switch
-              :model-value="info.offline"
-              :loading="savingOffline"
-              @change="setOffline($event as boolean)"
-            />
-            <div class="offline-hint">
-              <span class="muted">{{ t('system.offlineHint') }}</span>
-              <span class="muted">
-                {{ t('system.offlineAffects', { analyzers: networkAnalyzers.join(', ') }) }}
-              </span>
+      <section class="card panel offline-card" v-reveal>
+        <div class="panel-head-bar">
+          <div class="panel-head-copy">
+            <div class="panel-head-title">
+              <h2 class="section-title">{{ t('system.offlineLabel') }}</h2>
+              <HelpTip :content="t('system.offlineHint')" />
             </div>
-          </el-form-item>
-        </el-form>
+            <p class="panel-head-sub">{{ t('system.offlineShort') }}</p>
+          </div>
+          <el-switch
+            class="offline-switch"
+            :model-value="info.offline"
+            :loading="savingOffline"
+            :aria-label="t('system.offlineLabel')"
+            @change="setOffline($event as boolean)"
+          />
+        </div>
+        <div class="offline-affects">
+          <span class="muted">{{ t('system.offlineAffectsLabel') }}</span>
+          <span
+            v-for="name in networkAnalyzers"
+            :key="name"
+            class="pill mono affect-pill"
+            :class="{ active: info.offline }"
+          >
+            {{ name }}
+          </span>
+        </div>
       </section>
 
+      <AiProvidersPanel :offline="info.offline" />
+
       <section class="card panel no-card-wave" v-reveal>
-        <h2 class="section-title">{{ t('system.cacheHeading') }}</h2>
-        <p class="muted sub">{{ t('system.cacheIntro') }}</p>
+        <div class="panel-head-bar">
+          <div class="panel-head-copy">
+            <div class="panel-head-title">
+              <h2 class="section-title">{{ t('system.cacheHeading') }}</h2>
+              <HelpTip :content="t('system.cacheHelp')" />
+            </div>
+            <p class="panel-head-sub">{{ t('system.cacheShort') }}</p>
+          </div>
+        </div>
 
         <el-table :data="cacheRows" size="small" class="cache-table">
           <el-table-column :label="t('system.cacheColTool')" width="150">
@@ -260,8 +286,6 @@ onMounted(async () => {
             </template>
           </el-table-column>
         </el-table>
-
-        <p class="muted cache-footnote">{{ t('system.cacheFootnote') }}</p>
       </section>
 
       <AnalyzerGridPanel
@@ -357,15 +381,64 @@ onMounted(async () => {
   line-height: 1.6;
 }
 
-.offline-hint {
+.offline-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-md);
+}
+
+.offline-copy {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  margin-left: 14px;
-  flex: 1 1 auto;
+  gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
+}
+
+.offline-copy .section-title {
+  margin: 0;
+}
+
+.offline-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.offline-switch {
+  flex: none;
+  margin-right: 0;
+  margin-top: 2px;
+}
+
+.offline-affects {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
   font-size: 12px;
-  line-height: 1.5;
+  margin-top: 2px;
+}
+
+.affect-pill {
+  font-size: 11.5px;
+  line-height: 1.3;
+  padding: 2px 9px;
+  color: var(--text-body);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  transition:
+    background-color 0.2s var(--ease-out),
+    border-color 0.2s var(--ease-out),
+    color 0.2s var(--ease-out);
+}
+
+.affect-pill.active {
+  background: var(--surface-card);
+  border-color: var(--line-strong);
+  color: var(--text);
+  font-weight: 500;
 }
 
 .cache-table {

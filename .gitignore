@@ -28,8 +28,8 @@ backend/internal/web/dist/*
 !backend/internal/web/dist/.gitkeep
 
 # Scratch space, documentation and demos.
-/demo/
 /docs/
+/.demo-design/
 /.demo-projects/
 
 # Tests are not part of the published tree

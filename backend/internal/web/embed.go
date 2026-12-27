@@ -13,13 +13,14 @@ import (
 // 仪表盘的构建挂在 `go generate` 后面
 //
 // `go:embed` 在编译时给文件拍快照，前端必须先于 Go 构建完成，顺序搞错会静默嵌进
-// 一个空目录。下面两条指令把顺序交给工具链强制执行，而不是写在脚本或 README 里
+// 一个空目录。脚本自动按环境分流：本地开发跳过未变更的 `npm ci` 并仅跑 `vite build`
+// （约 1–2 秒），同时保底补回 dist/.gitkeep；CI（`CI=true`）或显式设置
+// `FIZZRA_EMBED_VERIFY=1` 时自动执行完整类型检查与全量冒烟/渲染/主题/双语验收
 //
-//	go generate ./...   # 构建仪表盘
-//	go build ./backend/cmd/fizzra
+//	go generate ./backend/internal/web/...   # 本地快编前端
+//	go build ./backend/cmd/fizzra            # 嵌入并编译单二进制
 //
-//go:generate npm --prefix ../../../frontend ci
-//go:generate npm --prefix ../../../frontend run build
+//go:generate node ../../../frontend/scripts/build-embed.mjs
 
 // all: 前缀不能省，Vite 会在以 "_" 或 "." 开头的目录下产出资源，没有这个前缀这些文件会被漏掉
 //

@@ -332,7 +332,9 @@ defineExpose({ resize })
 .hint {
   font-size: 12px;
   color: var(--text-muted);
-  margin: 2px 0 10px;
+  margin: 2px 0 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
 }
 
 .chart {

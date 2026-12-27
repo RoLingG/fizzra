@@ -25,6 +25,7 @@ type Data interface {
 	Rules() RuleRepo
 	QualityGates() QualityGateRepo
 	Settings() SettingRepo
+	AIInsights() AIInsightRepo
 }
 
 // 各仓储接口
@@ -100,6 +101,13 @@ type SettingRepo interface {
 	Get(key string) (string, error)
 	Set(key, value string) error
 	Delete(key string) error
+}
+
+type AIInsightRepo interface {
+	Create(item *model.AIInsight) error
+	LatestForAnalysis(analysisID, kind string) (*model.AIInsight, error)
+	LatestForIssue(issueID, kind string) (*model.AIInsight, error)
+	DeleteByProject(projectID string) error
 }
 
 // IssueFilter 收窄问题查询

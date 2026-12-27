@@ -12,6 +12,8 @@ const props = defineProps<{
   fix: FixExample
   /** 紧凑模式隐藏「修改前/修改后」标签 */
   compact?: boolean
+  /** 标记来自内置规则的通用教学示例，避免读者误以为是针对当前源码的补丁 */
+  isExample?: boolean
 }>()
 
 const { t } = useI18n()
@@ -37,7 +39,10 @@ async function copyAfter() {
 <template>
   <div v-if="hasContent" class="fix">
     <div class="fix-head">
-      <span class="label">{{ t('fix.heading') }}</span>
+      <div class="fix-title-wrap">
+        <span class="label">{{ isExample ? t('fix.exampleHeading') : t('fix.heading') }}</span>
+        <span v-if="isExample" class="pill example-pill">{{ t('fix.genericTag') }}</span>
+      </div>
       <el-button
         v-if="hasAfter"
         text
@@ -75,6 +80,7 @@ async function copyAfter() {
 
 <style scoped>
 .fix {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--s-xs);
@@ -85,6 +91,18 @@ async function copyAfter() {
   align-items: center;
   justify-content: space-between;
   gap: var(--s-sm);
+}
+
+.fix-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.example-pill {
+  font-size: 11px;
+  padding: 1px 8px;
+  color: var(--text-muted);
 }
 
 .blocks {
@@ -147,8 +165,8 @@ async function copyAfter() {
   line-height: 1.5;
 }
 
-/* 宽屏下前后两栏并排 */
-@media (min-width: 900px) {
+/* 按容器实际宽度决定是否并排：抽屉窄容器内始终上下堆叠保证代码完整可读，宽屏独立页才左右并排 */
+@container (min-width: 760px) {
   .blocks {
     flex-direction: row;
     align-items: stretch;

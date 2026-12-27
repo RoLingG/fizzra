@@ -4,6 +4,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { renderInlineCode } from '@/utils/inlineCode'
+import HelpTip from '@/components/HelpTip.vue'
 
 defineProps<{
   toolDirs: string[]
@@ -67,8 +68,18 @@ defineExpose({ clearInput })
 
 <template>
   <section id="tool-channels" class="card panel no-card-wave" v-reveal>
-    <h2 class="section-title">{{ t('system.channelsHeading') }}</h2>
-    <p class="muted sub">{{ t('system.channelsIntro') }}</p>
+    <div class="panel-head-bar">
+      <div class="panel-head-copy">
+        <div class="panel-head-title">
+          <h2 class="section-title">{{ t('system.channelsHeading') }}</h2>
+          <HelpTip :content="t('system.channelsHelp')" />
+        </div>
+        <p class="panel-head-sub">{{ t('system.channelsShort') }}</p>
+      </div>
+      <el-button size="small" :icon="'Refresh'" :loading="reprobing" @click="emit('reprobe')">
+        {{ t('system.toolDirsReprobe') }}
+      </el-button>
+    </div>
 
     <el-table :data="toolChannelRows" size="small" class="cache-table">
       <el-table-column :label="t('system.channelsColChannel')" width="190">
@@ -89,17 +100,13 @@ defineExpose({ clearInput })
       </el-table-column>
     </el-table>
 
-    <p class="muted cache-footnote channel-locations" v-html="renderInlineCode(t('system.channelsFootnote'))" />
-
     <div class="tool-dirs">
       <div class="tool-dirs-head">
-        <span class="tool-dirs-title">{{ t('system.toolDirsHeading') }}</span>
-        <el-button size="small" :loading="reprobing" @click="emit('reprobe')">
-          {{ t('system.toolDirsReprobe') }}
-        </el-button>
+        <span class="tool-dirs-title-wrap">
+          <span class="tool-dirs-title">{{ t('system.toolDirsHeading') }}</span>
+          <HelpTip :content="t('system.toolDirsHelp')" />
+        </span>
       </div>
-      <!-- toolDirsIntro 已由 renderInlineCode 转义 -->
-      <p class="muted tool-dirs-intro channel-locations" v-html="renderInlineCode(t('system.toolDirsIntro'))" />
 
       <div class="tool-dirs-form">
         <el-input
@@ -110,23 +117,23 @@ defineExpose({ clearInput })
           @input="emit('clear-error')"
           @keyup.enter="submit"
         />
-        <el-button size="small" :disabled="saving" @click="emit('browse', newToolDir)">
-          {{ t('system.toolDirsBrowse') }}
-        </el-button>
-        <el-button
-          type="primary"
-          size="small"
-          :loading="saving"
-          :disabled="!newToolDir.trim()"
-          @click="submit"
-        >
-          {{ t('system.toolDirsAdd') }}
-        </el-button>
+        <div class="tool-dirs-actions">
+          <el-button size="small" :icon="'Folder'" :disabled="saving" @click="emit('browse', newToolDir)">
+            {{ t('system.toolDirsBrowse') }}
+          </el-button>
+          <el-button
+            type="primary"
+            size="small"
+            :loading="saving"
+            :disabled="!newToolDir.trim()"
+            @click="submit"
+          >
+            {{ t('system.toolDirsAdd') }}
+          </el-button>
+        </div>
       </div>
 
       <p v-if="error" class="tool-dirs-error" role="alert">{{ error }}</p>
-      <!-- toolDirsExamples 已由 renderInlineCode 转义 -->
-      <p class="muted tool-dirs-examples channel-locations" v-html="renderInlineCode(t('system.toolDirsExamples'))" />
       <p v-if="workDir" class="muted tool-dirs-workdir">
         <span>{{ t('system.toolDirsWorkDir') }}</span>
         <code class="mono">{{ workDir }}</code>
@@ -169,6 +176,12 @@ defineExpose({ clearInput })
   line-height: 1.6;
 }
 
+.tool-dirs-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .cache-table {
   --el-table-border-color: var(--border);
 }
@@ -200,9 +213,7 @@ defineExpose({ clearInput })
 }
 
 .tool-dirs {
-  margin-top: var(--s-md);
-  padding-top: var(--s-md);
-  border-top: 1px solid var(--border);
+  margin-top: var(--s-lg);
 }
 
 .tool-dirs-head {
@@ -218,16 +229,21 @@ defineExpose({ clearInput })
   color: var(--text);
 }
 
-.tool-dirs-intro {
-  font-size: 12px;
-  line-height: 1.6;
-  margin: 0 0 var(--s-sm);
-}
-
 .tool-dirs-form {
   display: flex;
   gap: var(--s-xs);
   align-items: center;
+}
+
+.tool-dirs-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.tool-dirs-actions .el-button {
+  margin-left: 0;
 }
 
 .tool-dirs-error {

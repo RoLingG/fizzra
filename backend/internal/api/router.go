@@ -73,6 +73,8 @@ func NewRouter(h *Handler, opts RouterOptions) *gin.Engine {
 			projects.PUT("/:id/gate", h.saveGate)
 			// 扫描前检查，面板在点「立即扫描」之前调用，据此决定要不要先弹确认
 			projects.GET("/:id/preflight", h.scanPreflight)
+			projects.GET("/:id/ai/prefs", h.getProjectAIPrefs)
+			projects.PUT("/:id/ai/prefs", h.saveProjectAIPrefs)
 			// 报告挂在项目下而不是分析下，导出的是「这个项目的这次扫描」，项目名要进
 			// 文件名，挂在 /analyses 下还得再查一次
 			projects.GET("/:id/report/:analysisID", h.exportReport)
@@ -85,6 +87,10 @@ func NewRouter(h *Handler, opts RouterOptions) *gin.Engine {
 			analyses.POST("/:id/cancel", h.cancelAnalysis)
 			analyses.GET("/:id/issues", h.listIssues)
 			analyses.GET("/:id/stats", h.analysisStats)
+			analyses.GET("/:id/ai/prompt-pack", h.getAnalysisPromptPack)
+			analyses.GET("/:id/ai/summary", h.getAnalysisAISummary)
+			analyses.POST("/:id/ai/summary", h.streamAnalysisAISummary)
+			analyses.POST("/:id/ai/summary/cancel", h.cancelAnalysisAISummary)
 		}
 
 		v1.GET("/events", h.streamEvents)
@@ -93,6 +99,19 @@ func NewRouter(h *Handler, opts RouterOptions) *gin.Engine {
 		{
 			issues.GET("/:id", h.getIssue)
 			issues.PATCH("/:id", h.updateIssueStatus)
+			issues.GET("/:id/ai/explain", h.getIssueAIExplain)
+			issues.POST("/:id/ai/explain", h.streamIssueAIExplain)
+			issues.POST("/:id/ai/explain/cancel", h.cancelIssueAIExplain)
+		}
+
+		aiGroup := v1.Group("/ai")
+		{
+			aiGroup.GET("/providers", h.listAIProviders)
+			aiGroup.POST("/providers", h.createAIProvider)
+			aiGroup.PUT("/providers/:id", h.updateAIProvider)
+			aiGroup.DELETE("/providers/:id", h.deleteAIProvider)
+			aiGroup.POST("/providers/:id/test", h.testAIProvider)
+			aiGroup.POST("/models", h.listAIModels)
 		}
 
 		rules := v1.Group("/rules")

@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import type { AnalyzerReadiness } from '@/api/types'
 import { resolveToolInstallGuide } from '@/data/toolGuides'
 import { renderInlineCode } from '@/utils/inlineCode'
+import HelpTip from '@/components/HelpTip.vue'
 
 const props = defineProps<{
   unavailable: AnalyzerReadiness[]
@@ -56,10 +57,16 @@ async function copy(text: string) {
 </script>
 
 <template>
-  <section v-if="missingTools.length" class="card panel">
-    <h2 class="section-title">{{ t('system.unlockMore') }}</h2>
-    <p class="muted sub">{{ t('system.detectsTools') }}</p>
-    <p class="scope-note channel-locations" v-html="renderInlineCode(t('system.globalOnlyNote'))" />
+  <section v-if="missingTools.length" class="card panel" v-reveal>
+    <div class="panel-head-bar">
+      <div class="panel-head-copy">
+        <div class="panel-head-title">
+          <h2 class="section-title">{{ t('system.unlockMore') }}</h2>
+          <HelpTip :content="t('system.missingToolsHelp')" />
+        </div>
+        <p class="panel-head-sub">{{ t('system.missingToolsShort') }}</p>
+      </div>
+    </div>
 
     <div v-for="item in missingTools" :key="item.tool" class="install">
       <div class="install-head">
@@ -95,7 +102,7 @@ async function copy(text: string) {
     </div>
   </section>
 
-  <section v-else class="card panel">
+  <section v-else class="card panel" v-reveal>
     <el-result
       icon="success"
       :title="t('system.allAvailable')"

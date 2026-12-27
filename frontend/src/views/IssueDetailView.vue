@@ -9,11 +9,13 @@ import type { Issue } from '@/api/types'
 import { severityClass } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
 import { localizeIssueText } from '@/locales/ruleText'
+import { buildFixPrompt } from '@/utils/fixPrompt'
 import FixSuggestion from '@/components/FixSuggestion.vue'
+import IssueAiExplainBlock from '@/components/issue/IssueAiExplainBlock.vue'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const { severityLabel, statusLabel, formatDate, originHint } = useFormat()
 
@@ -50,6 +52,17 @@ async function copy(text: string, label: string) {
   }
 }
 
+async function copyFixPrompt() {
+  if (!displayIssue.value) return
+  const text = buildFixPrompt(displayIssue.value, locale.value)
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(t('issueDetail.copiedFixPrompt'))
+  } catch {
+    ElMessage.info(text)
+  }
+}
+
 async function setStatus(status: 'open' | 'ignored' | 'false_positive') {
   if (!issue.value) return
   try {
@@ -68,7 +81,7 @@ onMounted(load)
 <template>
   <div v-loading="loading" class="issue-page">
     <template v-if="displayIssue">
-      <nav class="crumbs">
+      <nav class="crumbs" v-reveal>
         <el-button text :icon="'ArrowLeft'" @click="router.back()">
           {{ t('issueDetail.backToProject') }}
         </el-button>
@@ -113,7 +126,13 @@ onMounted(load)
         <p class="advice">{{ displayIssue.advice }}</p>
       </div>
 
-      <FixSuggestion v-if="displayIssue.fix" :fix="displayIssue.fix" class="card block" v-reveal />
+      <FixSuggestion
+        v-if="displayIssue.fix"
+        :fix="displayIssue.fix"
+        :is-example="displayIssue.analyzer === 'custom'"
+        class="card block"
+        v-reveal
+      />
 
       <div class="card block" v-reveal>
         <h3 class="block-title">{{ t('issueDetail.location') }}</h3>
@@ -134,6 +153,10 @@ onMounted(load)
       <div v-if="displayIssue.code" class="card block" v-reveal>
         <h3 class="block-title">{{ t('issueDetail.source') }}</h3>
         <pre class="code mono">{{ displayIssue.code }}</pre>
+      </div>
+
+      <div class="card block" v-reveal>
+        <IssueAiExplainBlock :issue-id="displayIssue.id" />
       </div>
 
       <div class="card block" v-reveal>
@@ -171,6 +194,9 @@ onMounted(load)
           {{ t('issueDetail.ruleDocs') }}
         </a>
         <div class="actions">
+          <el-button :icon="'CopyDocument'" @click="copyFixPrompt">
+            {{ t('issueDetail.copyFixPrompt') }}
+          </el-button>
           <el-button v-if="displayIssue.status === 'open'" @click="setStatus('ignored')">
             {{ t('issueDetail.ignore') }}
           </el-button>

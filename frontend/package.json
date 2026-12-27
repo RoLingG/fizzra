@@ -1,6 +1,6 @@
 {
   "name": "fizzra-dashboard",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Web dashboard for Fizzra — lightweight code quality review for Go/Wails or other language projects",
@@ -14,7 +14,7 @@
     "check:render": "node scripts/check-render.mjs",
     "check:served": "node scripts/check-served.mjs",
     "smoke:bundle": "node scripts/smoke-bundle.mjs",
-    "verify": "npm run typecheck && npm run check:locales && npm run check:theme && npm run build",
+    "verify": "npm run check:locales && npm run build",
     "check:theme": "node scripts/check-theme-coverage.mjs"
   },
   "dependencies": {

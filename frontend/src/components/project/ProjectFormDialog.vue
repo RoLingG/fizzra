@@ -13,6 +13,8 @@ import {
   isExplicitModules,
   projectFramework,
 } from '@/api/format'
+import HelpTip from '@/components/HelpTip.vue'
+import SegmentedSwitch from '@/components/SegmentedSwitch.vue'
 import ProjectModulesEditor from '@/components/project/ProjectModulesEditor.vue'
 import { useSystemStore } from '@/stores/system'
 
@@ -133,6 +135,26 @@ function onSourceChange(type: 'local' | 'repo') {
     form.localPath = ''
   }
 }
+
+function setSourceType(type: 'local' | 'repo') {
+  if (form.sourceType === type) return
+  form.sourceType = type
+  onSourceChange(type)
+}
+
+const sourceOptions = computed(() => [
+  { value: 'local' as const, label: t('projectsView.sourceLocal') },
+  { value: 'repo' as const, label: t('projectsView.sourceRepo') },
+])
+
+const step2ModeOptions = computed(() => [
+  { value: 'single' as const, label: t('projectsView.modeSingle') },
+  {
+    value: 'multi' as const,
+    label: t('projectsView.modeMulti'),
+    badge: form.modules.length > 0 ? form.modules.length : undefined,
+  },
+])
 
 const canDetectLocal = computed(() => form.sourceType === 'local' && Boolean(form.localPath.trim()))
 const effectiveModules = computed(() =>
@@ -387,13 +409,17 @@ async function save() {
     <el-dialog
       v-model="visible"
       :title="editingId ? t('projectsView.editTitle') : t('projectsView.addTitle')"
-      width="640px"
+      width="620px"
+      class="fz-dialog"
+      align-center
+      append-to-body
+      :show-close="false"
       :close-on-click-modal="false"
     >
       <template #header="{ titleId, titleClass }">
-        <div class="dialog-head">
-          <div class="dialog-head-main">
-            <span :id="titleId" :class="titleClass" class="dialog-title">
+        <div class="fz-dialog-head">
+          <div class="fz-dialog-head-main">
+            <span :id="titleId" :class="titleClass" class="fz-dialog-title">
               {{ editingId ? t('projectsView.editTitle') : t('projectsView.addTitle') }}
             </span>
             <el-color-picker
@@ -404,7 +430,7 @@ async function save() {
           </div>
           <button
             type="button"
-            class="dialog-close"
+            class="fz-dialog-close"
             :aria-label="t('common.close')"
             @click="visible = false"
           >
@@ -425,96 +451,100 @@ async function save() {
           </div>
         </div>
 
-        <div v-show="step === 1" class="pane" :key="'a' + step">
-          <div class="section-head">
-            <span class="section-title">{{ t('projectsView.sectionBasic') }}</span>
-            <span class="section-note">{{ t('projectsView.sectionBasicNote') }}</span>
-          </div>
+        <Transition :name="step === 2 ? 'fz-step-next' : 'fz-step-prev'" mode="out-in">
+          <div v-if="step === 1" key="step-1" class="fz-group-stack">
+            <div class="fz-group">
+              <div class="fz-group-head">
+                <div class="fz-group-title-wrap">
+                  <span class="fz-group-title">{{ t('projectsView.sectionBasic') }}</span>
+                  <HelpTip :content="t('projectsView.sectionBasicNote')" />
+                </div>
+              </div>
 
-          <el-form-item :label="t('projectsView.formName')" prop="name">
-            <el-input v-model="form.name" :placeholder="t('projectsView.phName')" />
-          </el-form-item>
+              <el-form-item :label="t('projectsView.formName')" prop="name">
+                <el-input v-model="form.name" :placeholder="t('projectsView.phName')" />
+              </el-form-item>
 
-          <el-form-item :label="t('projectsView.formDescription')">
-            <el-input
-              v-model="form.description"
-              type="textarea"
-              :rows="2"
-              :placeholder="t('projectsView.phOptional')"
-            />
-          </el-form-item>
-
-          <div class="section-head section-divider">
-            <span class="section-title">{{ t('projectsView.stepSource') }}</span>
-            <span class="section-note">{{ t('projectsView.sectionSourceNote') }}</span>
-          </div>
-
-          <el-form-item>
-            <el-radio-group v-model="form.sourceType" @change="onSourceChange">
-              <el-radio-button value="local">{{ t('projectsView.sourceLocal') }}</el-radio-button>
-              <el-radio-button value="repo">{{ t('projectsView.sourceRepo') }}</el-radio-button>
-            </el-radio-group>
-          </el-form-item>
-
-          <el-form-item
-            v-if="form.sourceType === 'local'"
-            :label="t('projectsView.formLocalPath')"
-            prop="localPath"
-          >
-            <el-input v-model="form.localPath" :placeholder="t('projectsView.phLocalPath')" />
-            <div class="field-hint muted">{{ t('projectsView.hintLocalPath') }}</div>
-          </el-form-item>
-
-          <template v-else>
-            <el-form-item :label="t('projectsView.formRepoUrl')" prop="repoUrl">
-              <el-input v-model="form.repoUrl" :placeholder="t('projectsView.phRepoUrl')" />
-              <div class="field-hint muted">{{ t('projectsView.hintRepoUrl') }}</div>
-            </el-form-item>
-
-            <el-form-item :label="t('projectsView.formBranchOptional')">
-              <el-input
-                v-model="form.branch"
-                :placeholder="t('projectsView.phBranchOptional')"
-              />
-            </el-form-item>
-          </template>
-        </div>
-
-        <div v-show="step === 2" class="pane step2-pane" :key="'b' + step">
-          <div class="mode-bar">
-            <div class="mode-seg" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                class="seg-btn"
-                :class="{ active: step2Mode === 'single' }"
-                :aria-selected="step2Mode === 'single'"
-                @click="setStep2Mode('single')"
-              >
-                {{ t('projectsView.modeSingle') }}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                class="seg-btn"
-                :class="{ active: step2Mode === 'multi' }"
-                :aria-selected="step2Mode === 'multi'"
-                @click="setStep2Mode('multi')"
-              >
-                {{ t('projectsView.modeMulti') }}
-                <span v-if="form.modules.length > 0" class="seg-badge">{{ form.modules.length }}</span>
-              </button>
+              <el-form-item :label="t('projectsView.formDescription')">
+                <el-input
+                  v-model="form.description"
+                  type="textarea"
+                  :rows="2"
+                  :placeholder="t('projectsView.phOptional')"
+                />
+              </el-form-item>
             </div>
 
-            <el-button
-              v-if="canDetectLocal"
-              size="small"
-              :loading="detecting"
-              @click="runDetect(false)"
-            >
-              {{ t('projectsView.detectModulesBtn') }}
-            </el-button>
+            <div class="fz-group">
+              <div class="fz-group-head">
+                <div class="fz-group-title-wrap">
+                  <span class="fz-group-title">{{ t('projectsView.stepSource') }}</span>
+                  <HelpTip :content="t('projectsView.sectionSourceNote')" />
+                </div>
+
+                <!-- 本地目录 / Git 仓库滑块切换直接收入分组标题栏右侧，消除单独一行的留白 -->
+                <SegmentedSwitch
+                  :model-value="form.sourceType"
+                  :options="sourceOptions"
+                  :aria-label="t('projectsView.stepSource')"
+                  @change="setSourceType"
+                />
+              </div>
+
+              <Transition name="fz-swap" mode="out-in">
+                <div v-if="form.sourceType === 'local'" key="src-local">
+                  <el-form-item prop="localPath">
+                    <template #label>
+                      <span class="fz-label-inline">
+                        <span>{{ t('projectsView.formLocalPath') }}</span>
+                        <HelpTip :content="t('projectsView.hintLocalPath')" />
+                      </span>
+                    </template>
+                    <el-input v-model="form.localPath" :placeholder="t('projectsView.phLocalPath')" />
+                  </el-form-item>
+                </div>
+
+                <div v-else key="src-repo">
+                  <el-form-item prop="repoUrl">
+                    <template #label>
+                      <span class="fz-label-inline">
+                        <span>{{ t('projectsView.formRepoUrl') }}</span>
+                        <HelpTip :content="t('projectsView.hintRepoUrl')" />
+                      </span>
+                    </template>
+                    <el-input v-model="form.repoUrl" :placeholder="t('projectsView.phRepoUrl')" />
+                  </el-form-item>
+
+                  <el-form-item :label="t('projectsView.formBranchOptional')">
+                    <el-input
+                      v-model="form.branch"
+                      :placeholder="t('projectsView.phBranchOptional')"
+                    />
+                  </el-form-item>
+                </div>
+              </Transition>
+            </div>
           </div>
+
+          <div v-else key="step-2" class="step2-pane">
+            <div class="mode-bar">
+              <SegmentedSwitch
+                :model-value="step2Mode"
+                :options="step2ModeOptions"
+                size="md"
+                :aria-label="t('projectsView.stepStack')"
+                @change="setStep2Mode"
+              />
+
+              <el-button
+                v-if="canDetectLocal"
+                size="small"
+                :loading="detecting"
+                @click="runDetect(false)"
+              >
+                {{ t('projectsView.detectModulesBtn') }}
+              </el-button>
+            </div>
 
           <Transition name="collapse">
             <p v-if="detectedNotice" class="detected-banner">{{ detectedNotice }}</p>
@@ -528,22 +558,12 @@ async function save() {
               @enter="onModeEnter"
               @after-enter="onModeAfterEnter"
             >
-              <div v-if="step2Mode === 'single'" key="single" class="panel-surface">
-                <div class="panel-head">
-                  <span class="panel-title">{{ t('projectsView.formLanguage') }}</span>
-                  <el-tooltip
-                    :content="t('projectsView.sectionLanguageNote')"
-                    placement="top"
-                    popper-class="settings-help-popper"
-                  >
-                    <button
-                      type="button"
-                      class="help-dot"
-                      :aria-label="t('projectsView.sectionLanguageNote')"
-                    >
-                      ?
-                    </button>
-                  </el-tooltip>
+              <div v-if="step2Mode === 'single'" key="single" class="fz-group panel-surface">
+                <div class="fz-group-head">
+                  <div class="fz-group-title-wrap">
+                    <span class="fz-group-title">{{ t('projectsView.formLanguage') }}</span>
+                    <HelpTip :content="t('projectsView.sectionLanguageNote')" />
+                  </div>
                 </div>
 
                 <el-form-item class="panel-item">
@@ -595,22 +615,12 @@ async function save() {
                 </Transition>
               </div>
 
-              <div v-else key="multi" class="panel-surface">
-                <div class="panel-head">
-                  <span class="panel-title">{{ t('project.modulesLabel') }}</span>
-                  <el-tooltip
-                    :content="t('projectsView.sectionModulesNote')"
-                    placement="top"
-                    popper-class="settings-help-popper"
-                  >
-                    <button
-                      type="button"
-                      class="help-dot"
-                      :aria-label="t('projectsView.sectionModulesNote')"
-                    >
-                      ?
-                    </button>
-                  </el-tooltip>
+              <div v-else key="multi" class="fz-group panel-surface">
+                <div class="fz-group-head">
+                  <div class="fz-group-title-wrap">
+                    <span class="fz-group-title">{{ t('project.modulesLabel') }}</span>
+                    <HelpTip :content="t('projectsView.sectionModulesNote')" />
+                  </div>
                 </div>
 
                 <p v-if="form.modules.length === 0" class="multi-empty muted">
@@ -638,6 +648,7 @@ async function save() {
             >
               <span class="adv-head-left">
                 <span class="adv-title">{{ t('projectsView.formAnalyzers') }}</span>
+                <HelpTip :content="t('projectsView.hintAnalyzers')" />
                 <span class="adv-pill" :class="{ pinned: form.analyzers.length > 0 }">
                   {{ analyzersSummaryText }}
                 </span>
@@ -684,12 +695,12 @@ async function save() {
                       </span>
                     </el-option>
                   </el-select>
-                  <div class="field-hint muted">{{ t('projectsView.hintAnalyzers') }}</div>
                 </div>
               </div>
             </div>
           </div>
         </div>
+        </Transition>
       </el-form>
 
       <template #footer>
@@ -715,20 +726,6 @@ async function save() {
   width: 100%;
 }
 
-:deep(.el-form-item__content) {
-  column-gap: 8px;
-}
-
-:deep(.el-color-picker__color-inner) {
-  border-radius: 6px;
-}
-
-.field-hint {
-  font-size: 12px;
-  line-height: 1.5;
-  margin-top: 7px;
-}
-
 .option {
   display: flex;
   align-items: center;
@@ -738,33 +735,6 @@ async function save() {
 
 .option-note {
   font-size: 11px;
-}
-
-.section-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 16px;
-}
-
-.section-divider {
-  margin-top: 6px;
-  padding-top: 18px;
-  border-top: 1px solid var(--border);
-}
-
-.section-title {
-  flex: none;
-  white-space: nowrap;
-  font-size: 15px;
-  font-weight: 640;
-  color: var(--text);
-}
-
-.section-note {
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-muted);
 }
 
 .step2-pane {
@@ -779,64 +749,6 @@ async function save() {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-}
-
-.mode-seg {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  border-radius: var(--r-md);
-  background: var(--bg-sunken);
-  border: 1px solid var(--border);
-  gap: 2px;
-}
-
-.seg-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 13px;
-  font-weight: 500;
-  padding: 6px 14px;
-  border-radius: calc(var(--r-md) - 3px);
-  cursor: pointer;
-  transition:
-    background 0.18s var(--ease-out),
-    color 0.18s var(--ease-out),
-    box-shadow 0.18s var(--ease-out);
-}
-
-.seg-btn:hover:not(.active) {
-  color: var(--text);
-}
-
-.seg-btn.active {
-  background: var(--bg);
-  color: var(--text);
-  font-weight: 600;
-  box-shadow: var(--shadow-sm);
-}
-
-.seg-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: var(--r-pill);
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--surface-soft);
-  color: var(--text-body);
-}
-
-.seg-btn.active .seg-badge {
-  background: var(--bg-sunken);
-  color: var(--text);
 }
 
 .detected-banner {
@@ -854,58 +766,8 @@ async function save() {
   position: relative;
 }
 
-.panel-surface {
-  padding: 15px 16px;
-  border-radius: var(--r-md);
-  border: 1px solid var(--border);
-  background: var(--bg-sunken);
-}
-
-.panel-surface :deep(.el-select__wrapper),
-.panel-surface :deep(.el-input__wrapper) {
-  background-color: var(--bg);
-}
-
 .panel-surface :deep(.module-row) {
-  background: var(--bg);
-}
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-
-.panel-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
-
-.help-dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid var(--line-strong);
-  background: var(--bg);
-  color: var(--text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: help;
-  transition:
-    border-color 0.15s var(--ease-out),
-    color 0.15s var(--ease-out);
-}
-
-.help-dot:hover {
-  border-color: var(--text);
-  color: var(--text);
+  background: var(--surface);
 }
 
 .panel-item {
@@ -1050,9 +912,9 @@ async function save() {
 
 .steps {
   display: flex;
-  gap: 28px;
-  margin-bottom: 20px;
-  padding-bottom: 20px;
+  gap: 24px;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -1117,114 +979,7 @@ async function save() {
   border-color: var(--text);
 }
 
-.dialog-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.dialog-head-main {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1;
-  min-width: 0;
-}
-
-.dialog-title {
-  line-height: 1.2;
-}
-
-.dialog-close {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  cursor: pointer;
-  color: var(--text-muted);
-  padding: 0;
-  margin-left: auto;
-  transition:
-    background 0.15s var(--ease-out),
-    color 0.15s var(--ease-out);
-}
-
-.dialog-close:hover {
-  background: var(--bg-sunken);
-  color: var(--text);
-}
-
-.dialog-close svg {
-  width: 18px;
-  height: 18px;
-}
-
-:deep(.el-dialog__headerbtn) {
-  display: none;
-}
-
-:deep(.el-dialog__header) {
-  padding: 26px 28px 0;
-  margin-right: 0;
-}
-
-:deep(.el-dialog__body) {
-  padding: 24px 28px;
-}
-
-:deep(.el-dialog__footer) {
-  padding: 18px 28px 22px;
-}
-
-:deep(.el-overlay-dialog) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-:deep(.el-dialog) {
-  margin-top: 0;
-  max-width: calc(100vw - 32px);
-}
-
-:deep(.el-dialog .el-form-item) {
-  --el-form-item-margin-bottom: 16px;
-}
-
-:deep(.el-dialog .el-form-item__label) {
-  margin-bottom: 8px;
-  line-height: 1.4;
-  height: auto;
-}
-
-:deep(.el-dialog .el-input:not(.el-input--small) .el-input__wrapper),
-:deep(.el-dialog .el-select:not(.el-select--small) .el-select__wrapper) {
-  min-height: 40px;
-  padding: 0 13px;
-  border-radius: var(--r-sm);
-}
-
-:deep(.el-dialog .el-input:not(.el-input--small) .el-input__inner) {
-  font-size: 14px;
-}
-
-:deep(.el-dialog .el-textarea__inner) {
-  min-height: 70px;
-  padding: 10px 13px;
-  border-radius: var(--r-sm);
-  font-size: 14px;
-}
-
-:deep(.el-dialog .el-button:not(.el-button--small)) {
-  height: 40px;
-  padding: 0 24px;
-  border-radius: var(--r-pill);
-}
-
-:deep(.accent-picker.el-color-picker) {
+.fz-dialog-head-main :deep(.accent-picker.el-color-picker) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1236,7 +991,7 @@ async function save() {
   align-self: center;
 }
 
-:deep(.accent-picker .el-color-picker__trigger) {
+.fz-dialog-head-main :deep(.accent-picker .el-color-picker__trigger) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1247,12 +1002,12 @@ async function save() {
   border-color: var(--card-line);
 }
 
-:deep(.accent-picker .el-color-picker__color) {
+.fz-dialog-head-main :deep(.accent-picker .el-color-picker__color) {
   border-radius: 50%;
   border: 0;
 }
 
-:deep(.accent-picker .el-color-picker__color-inner) {
+.fz-dialog-head-main :deep(.accent-picker .el-color-picker__color-inner) {
   border-radius: 50%;
 }
 

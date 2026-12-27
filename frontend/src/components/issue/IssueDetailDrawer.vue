@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // 问题详情右侧抽屉：展示严重级别、依赖链路、修复建议、位置/源码、元信息、关联筛选与分诊操作
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { Issue } from '@/api/types'
 import { severityClass } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
 import FixSuggestion from '@/components/FixSuggestion.vue'
+import IssueAiExplainBlock from '@/components/issue/IssueAiExplainBlock.vue'
 
 const props = defineProps<{
   open: boolean
@@ -19,6 +20,7 @@ const emit = defineEmits<{
   'filter-rule': []
   'filter-file': []
   'copy-location': [issue: Issue]
+  'copy-fix-prompt': [issue: Issue]
   ignore: [issue: Issue]
   'set-status': [issue: Issue, status: 'ignored' | 'false_positive' | 'open']
 }>()
@@ -30,12 +32,16 @@ const visible = computed({
   get: () => props.open,
   set: (value: boolean) => emit('update:open', value),
 })
+
+// 允许用户一键把右侧问题抽屉拓宽至 960px，方便阅读较长的源码与 AI 问题解读
+const widened = ref(false)
+const drawerSize = computed(() => (widened.value ? 'min(960px, 92vw)' : 'min(680px, 92vw)'))
 </script>
 
 <template>
   <el-drawer
     v-model="visible"
-    size="640px"
+    :size="drawerSize"
     :with-header="false"
     direction="rtl"
     append-to-body
@@ -65,6 +71,15 @@ const visible = computed({
         >
           {{ t(`issue.origin_${issue.origin}`) }}
         </el-tag>
+
+        <button
+          type="button"
+          class="drawer-widen-btn"
+          :aria-pressed="widened"
+          @click="widened = !widened"
+        >
+          {{ widened ? t('issue.drawerNarrow') : t('issue.drawerWiden') }}
+        </button>
       </div>
 
       <h2 class="detail-message">{{ issue.message }}</h2>
@@ -85,7 +100,7 @@ const visible = computed({
         <p class="advice-text detail-box">{{ issue.advice }}</p>
       </div>
 
-      <FixSuggestion v-if="issue.fix" :fix="issue.fix" />
+      <FixSuggestion v-if="issue.fix" :fix="issue.fix" :is-example="issue.analyzer === 'custom'" />
 
       <div class="detail-block">
         <h3 class="block-title">{{ t('issue.location') }}</h3>
@@ -109,6 +124,8 @@ const visible = computed({
         <h3 class="block-title">{{ t('issue.source') }}</h3>
         <pre class="code mono">{{ issue.code }}</pre>
       </div>
+
+      <IssueAiExplainBlock :issue-id="issue.id" />
 
       <div class="detail-block">
         <h3 class="block-title">{{ t('issue.details') }}</h3>
@@ -147,6 +164,9 @@ const visible = computed({
           {{ t('issue.ruleDocs') }}
         </a>
         <div class="detail-actions">
+          <el-button :icon="'CopyDocument'" @click="emit('copy-fix-prompt', issue)">
+            {{ t('issue.copyFixPrompt') }}
+          </el-button>
           <el-button v-if="issue.status === 'open'" @click="emit('ignore', issue)">
             {{ t('issue.ignore') }}
           </el-button>
@@ -210,6 +230,32 @@ const visible = computed({
 .back-btn {
   margin-left: calc(-1 * var(--s-xs));
   padding: 4px;
+}
+
+.drawer-widen-btn {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: var(--bg-sunken);
+  color: var(--text-muted);
+  border-radius: var(--r-pill);
+  padding: 3px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    color 0.16s var(--ease-out),
+    border-color 0.16s var(--ease-out),
+    background-color 0.16s var(--ease-out);
+}
+
+.drawer-widen-btn:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--surface-card);
+}
+
+:global(.issue-drawer) {
+  transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1) !important;
 }
 
 .rule {

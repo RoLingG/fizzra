@@ -479,6 +479,9 @@ func (s *Service) DeleteProject(ctx context.Context, id string) error {
 // 事务里，中途失败不会留下「项目还在、分析没了」这种删了一半的状态
 func (s *Service) deleteProjectRows(id string) error {
 	return s.Data.WithTx(func(tx store.Data) error {
+		if err := tx.AIInsights().DeleteByProject(id); err != nil {
+			return fmt.Errorf("delete ai insights: %w", err)
+		}
 		if err := tx.Issues().DeleteByProject(id); err != nil {
 			return fmt.Errorf("delete issues: %w", err)
 		}

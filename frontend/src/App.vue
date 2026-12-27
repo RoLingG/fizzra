@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -83,6 +83,43 @@ const activeName = computed(() => {
   return route.name as string
 })
 
+// 顶栏导航弹性滑动高亮底块（与 ThemeSwitcher / SegmentedSwitch 同源动效）
+const navTabsRef = ref<HTMLElement>()
+const navTabMap = new Map<string, HTMLElement>()
+const navThumb = ref({ x: 0, w: 0 })
+const navThumbReady = ref(false)
+let navThumbRaf = 0
+let navResizeObserver: ResizeObserver | null = null
+
+function setNavTabRef(name: string, el: unknown) {
+  const dom = (el as { $el?: unknown } | null)?.$el ?? el
+  if (dom instanceof HTMLElement) {
+    navTabMap.set(name, dom)
+  } else {
+    navTabMap.delete(name)
+  }
+}
+
+function syncNavThumb() {
+  const active = navTabMap.get(activeName.value)
+  if (!active || active.offsetWidth <= 0) return
+  navThumb.value = { x: active.offsetLeft, w: active.offsetWidth }
+  if (!navThumbReady.value) {
+    cancelAnimationFrame(navThumbRaf)
+    navThumbRaf = requestAnimationFrame(() => {
+      navThumbReady.value = true
+    })
+  }
+}
+
+const navThumbStyle = computed(() => ({
+  width: `${navThumb.value.w}px`,
+  transform: `translate3d(${navThumb.value.x}px, 0, 0)`,
+  opacity: navThumb.value.w > 0 ? 1 : 0,
+}))
+
+watch([activeName, locale], () => void nextTick(syncNavThumb), { flush: 'post' })
+
 function tooltipFor(items: AnalyzerReadiness[]): string {
   return items.map((a) => `${a.name}: ${(a.missingTools ?? []).join(', ')}`).join('\n')
 }
@@ -95,6 +132,11 @@ watchEffect(() => {
 
 onMounted(async () => {
   window.addEventListener('scroll', onScroll, { passive: true })
+  void nextTick(syncNavThumb)
+  if (typeof ResizeObserver !== 'undefined' && navTabsRef.value) {
+    navResizeObserver = new ResizeObserver(() => syncNavThumb())
+    navResizeObserver.observe(navTabsRef.value)
+  }
   // 全局订阅扫描事件，让顶栏「运行中」徽标随任意页面的扫描启停即时更新
   unsubScan = scanStore.subscribe((ev) => {
     if (ev.type === 'finished') {
@@ -110,6 +152,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', onScroll)
+  cancelAnimationFrame(navThumbRaf)
+  navResizeObserver?.disconnect()
+  navResizeObserver = null
   unsubScan?.()
   unsubScan = null
   scanStore.disconnect()
@@ -129,10 +174,12 @@ onBeforeUnmount(() => {
             </span>
           </router-link>
 
-          <nav class="tabs" :aria-label="t('app.sections')">
+          <nav ref="navTabsRef" class="tabs" :class="{ 'is-ready': navThumbReady }" :aria-label="t('app.sections')">
+            <span class="nav-pill" :style="navThumbStyle" aria-hidden="true" />
             <router-link
               v-for="item in navItems"
               :key="item.name"
+              :ref="(el) => setNavTabRef(item.name, el)"
               :to="item.path"
               class="tab"
               :class="{ 'tab-active': activeName === item.name }"
@@ -278,20 +325,45 @@ onBeforeUnmount(() => {
 }
 
 .tabs {
-  display: flex;
+  position: relative;
+  display: inline-flex;
   align-items: center;
   gap: 2px;
-  flex: 1 1 auto;
-  justify-content: center;
+  margin: 0 auto;
+  isolation: isolate;
+}
+
+.nav-pill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: var(--r-sm);
+  background: var(--surface-card);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, width;
+}
+
+.tabs.is-ready .nav-pill {
+  transition:
+    transform 0.28s cubic-bezier(0.34, 1.24, 0.64, 1),
+    width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s var(--ease-out);
 }
 
 .tab {
+  position: relative;
+  z-index: 1;
   padding: 6px 14px;
   border-radius: var(--r-sm);
   font: var(--t-nav);
   color: var(--text-muted);
   border-bottom: none;
-  transition: color 0.18s var(--ease-out), background-color 0.18s var(--ease-out);
+  transition:
+    color 0.18s var(--ease-out),
+    background-color 0.18s var(--ease-out),
+    transform 0.14s var(--ease-out);
   white-space: nowrap;
 }
 
@@ -301,11 +373,22 @@ onBeforeUnmount(() => {
   border-bottom: none;
 }
 
+.tab:active {
+  transform: scale(0.96);
+}
+
 .tab-active,
 .tab-active:hover {
-  background: var(--surface-card);
+  background: transparent;
   color: var(--text);
   font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tabs.is-ready .nav-pill,
+  .tab {
+    transition: none;
+  }
 }
 
 .nav-right {

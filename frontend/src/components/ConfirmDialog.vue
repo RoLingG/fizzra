@@ -21,17 +21,20 @@ function canConfirm(): boolean {
 <template>
   <el-dialog
     v-model="state.open"
-    width="420px"
-    class="confirm-dialog"
+    width="450px"
+    class="fz-dialog confirm-dialog"
+    align-center
+    append-to-body
+    :show-close="false"
     :close-on-click-modal="false"
     @closed="emit('settle', false)"
   >
     <template #header="{ titleId, titleClass }">
-      <div class="dialog-head">
-        <span :id="titleId" :class="titleClass" class="dialog-title">{{ state.title }}</span>
+      <div class="fz-dialog-head">
+        <span :id="titleId" :class="titleClass" class="fz-dialog-title">{{ state.title }}</span>
         <button
           type="button"
-          class="dialog-close"
+          class="fz-dialog-close"
           :aria-label="t('common.close')"
           @click="emit('settle', false)"
         >
@@ -42,27 +45,47 @@ function canConfirm(): boolean {
       </div>
     </template>
 
-    <aside v-if="state.warning" class="confirm-notice">
-      <span class="confirm-notice-mark" aria-hidden="true">
-        <svg viewBox="0 0 16 16" width="15" height="15">
-          <path d="M8 1.8 15 14H1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
-          <path d="M8 6.2v3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-          <circle cx="8" cy="11.7" r="0.95" fill="currentColor" />
-        </svg>
-      </span>
-      <span class="confirm-notice-text">{{ state.warning }}</span>
-    </aside>
+    <div class="confirm-stack">
+      <aside v-if="state.warning" class="confirm-notice">
+        <span class="confirm-notice-mark" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="15" height="15">
+            <path d="M8 1.8 15 14H1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+            <path d="M8 6.2v3.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            <circle cx="8" cy="11.7" r="0.95" fill="currentColor" />
+          </svg>
+        </span>
+        <span class="confirm-notice-text">{{ state.warning }}</span>
+      </aside>
 
-    <p class="confirm-body">{{ state.body }}</p>
+      <p v-if="state.body" class="confirm-body">{{ state.body }}</p>
 
-    <div v-if="state.confirmWord" class="confirm-word">
-      <el-input
-        v-model="state.typed"
-        :placeholder="state.confirmWord"
-        @keyup.enter="canConfirm() && emit('settle', true)"
-      />
-      <div v-if="state.confirmWordHint" class="field-hint muted">
-        {{ state.confirmWordHint }}
+      <!-- 结构化键值对摘要卡片（如外发远程 AI 模型时的端点/模型/范围一览） -->
+      <dl v-if="state.facts.length" class="confirm-facts">
+        <div v-for="(fact, idx) in state.facts" :key="idx" class="confirm-fact-row">
+          <dt class="confirm-fact-label">{{ fact.label }}</dt>
+          <dd class="confirm-fact-value" :class="{ mono: fact.mono }">{{ fact.value }}</dd>
+        </div>
+      </dl>
+
+      <aside v-if="state.note" class="confirm-note">
+        <span class="confirm-note-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5">
+            <path d="M8 1.8 13.5 4v3.8c0 3.2-2.2 5.4-5.5 6.4-3.3-1-5.5-3.2-5.5-6.4V4L8 1.8Z" stroke-linejoin="round" />
+            <path d="m5.8 8.1 1.5 1.5 3-3.1" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </span>
+        <span>{{ state.note }}</span>
+      </aside>
+
+      <div v-if="state.confirmWord" class="confirm-word">
+        <el-input
+          v-model="state.typed"
+          :placeholder="state.confirmWord"
+          @keyup.enter="canConfirm() && emit('settle', true)"
+        />
+        <div v-if="state.confirmWordHint" class="field-hint muted">
+          {{ state.confirmWordHint }}
+        </div>
       </div>
     </div>
 
@@ -80,50 +103,19 @@ function canConfirm(): boolean {
 </template>
 
 <style scoped>
-.dialog-head {
+.confirm-stack {
   display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.dialog-title {
-  line-height: 1.2;
-}
-
-.dialog-close {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  cursor: pointer;
-  color: var(--text-muted);
-  padding: 0;
-  margin-left: auto;
-  transition:
-    background 0.15s var(--ease-out),
-    color 0.15s var(--ease-out);
-}
-
-.dialog-close:hover {
-  background: var(--bg-sunken);
-  color: var(--text);
-}
-
-.dialog-close svg {
-  width: 18px;
-  height: 18px;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .confirm-notice {
   display: flex;
   gap: 10px;
-  padding: 12px 14px;
-  margin-bottom: 16px;
+  padding: 11px 13px;
   border-radius: var(--r-md);
   background: var(--danger-bg);
+  border: 1px solid var(--border);
 }
 
 .confirm-notice-mark {
@@ -133,52 +125,80 @@ function canConfirm(): boolean {
 }
 
 .confirm-notice-text {
-  font-size: 12px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.55;
   color: var(--text-body);
 }
 
 .confirm-body {
   margin: 0;
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-body);
+}
+
+.confirm-facts {
+  margin: 0;
+  border-radius: var(--r-md);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.confirm-fact-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.confirm-fact-row:last-child {
+  border-bottom: 0;
+}
+
+.confirm-fact-label {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.confirm-fact-value {
+  margin: 0;
+  color: var(--text);
+  font-weight: 500;
+  text-align: right;
+  word-break: break-all;
+}
+
+.confirm-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--r-sm);
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.confirm-note-icon {
+  flex: none;
+  margin-top: 1px;
   color: var(--text-body);
 }
 
 .confirm-word {
-  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .field-hint {
-  margin-top: 6px;
   font-size: 12px;
   line-height: 1.5;
-}
-
-.confirm-dialog :deep(.el-dialog__headerbtn) {
-  display: none;
-}
-
-.confirm-dialog :deep(.el-dialog__header) {
-  padding: 26px 28px 0;
-  margin-right: 0;
-}
-
-.confirm-dialog :deep(.el-dialog__body) {
-  padding: 20px 28px 0;
-}
-
-.confirm-dialog :deep(.el-dialog__footer) {
-  padding: 20px 28px 26px;
-}
-
-:deep(.el-overlay-dialog) {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-:deep(.el-dialog) {
-  margin-top: 0;
 }
 </style>

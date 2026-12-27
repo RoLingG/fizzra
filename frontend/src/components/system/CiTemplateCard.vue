@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // CI 集成模板卡片：支持 GitHub Actions / GitLab CI 与 8 门语言切换，带高度平滑过渡与复制
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { buildCiSnippet, ciLanguages, type CiLanguage, type CiPlatform } from '@/data/ciTemplates'
+import HelpTip from '@/components/HelpTip.vue'
 
 const { t } = useI18n()
 
@@ -12,24 +13,31 @@ const ciLanguage = ref<CiLanguage>('go')
 
 const ciSnippet = computed(() => buildCiSnippet(ciPlatform.value, ciLanguage.value))
 
-// 模板长短随语言变化，量出实际高度写回容器，高度才能过渡而不是跳变
+// 模板长短随语言与平台变化，在 Transition 切换钩子里对容器高度做平滑插值
 const snippetWrap = ref<HTMLElement>()
-const snippetHeight = ref('auto')
+let startHeight = 0
 
-watch(ciSnippet, async (_next, prev) => {
-  if (!prev) {
-    snippetHeight.value = 'auto'
-    return
-  }
+function onSnippetBeforeLeave() {
   const wrap = snippetWrap.value
-  const pre = wrap?.querySelector('pre')
-  if (!wrap || !pre) return
+  if (!wrap) return
+  startHeight = wrap.offsetHeight
+  wrap.style.height = `${startHeight}px`
+}
 
-  // 锁住当前高度作为起点，下一帧再改成新内容的高度
-  snippetHeight.value = `${wrap.getBoundingClientRect().height}px`
-  await nextTick()
-  snippetHeight.value = `${pre.getBoundingClientRect().height}px`
-})
+function onSnippetEnter(el: Element) {
+  const wrap = snippetWrap.value
+  if (!wrap) return
+  const target = (el as HTMLElement).offsetHeight
+  if (!target || target === startHeight) return
+  requestAnimationFrame(() => {
+    wrap.style.height = `${target}px`
+  })
+}
+
+function onSnippetAfterEnter() {
+  const wrap = snippetWrap.value
+  if (wrap) wrap.style.height = ''
+}
 
 async function copy(text: string) {
   try {
@@ -42,8 +50,15 @@ async function copy(text: string) {
 
 <template>
   <section class="card panel" v-reveal>
-    <h2 class="section-title">{{ t('system.ciIntegration') }}</h2>
-    <p class="muted sub">{{ t('system.ciBody') }}</p>
+    <div class="panel-head-bar">
+      <div class="panel-head-copy">
+        <div class="panel-head-title">
+          <h2 class="section-title">{{ t('system.ciIntegration') }}</h2>
+          <HelpTip :content="t('system.ciHelp')" />
+        </div>
+        <p class="panel-head-sub">{{ t('system.ciBody') }}</p>
+      </div>
+    </div>
 
     <el-tabs v-model="ciPlatform" class="ci-tabs">
       <el-tab-pane label="GitHub Actions" name="github" />
@@ -61,16 +76,17 @@ async function copy(text: string) {
       </el-button>
     </div>
 
-    <ol class="ci-steps">
-      <li>{{ t('system.ciStep1') }}</li>
-      <li>{{ t('system.ciStep2') }}</li>
-      <li>{{ t('system.ciStep3') }}</li>
-    </ol>
-
-    <div ref="snippetWrap" class="snippet-wrap" :style="{ height: snippetHeight }">
-      <pre class="mono snippet">{{ ciSnippet }}</pre>
+    <div ref="snippetWrap" class="snippet-wrap">
+      <Transition
+        name="fz-swap"
+        mode="out-in"
+        @before-leave="onSnippetBeforeLeave"
+        @enter="onSnippetEnter"
+        @after-enter="onSnippetAfterEnter"
+      >
+        <pre :key="`${ciPlatform}-${ciLanguage}`" class="mono snippet">{{ ciSnippet }}</pre>
+      </Transition>
     </div>
-    <p class="muted sub">{{ t('system.ciNote') }}</p>
   </section>
 </template>
 

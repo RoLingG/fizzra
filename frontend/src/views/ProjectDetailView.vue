@@ -20,9 +20,12 @@ import { formatPercent, projectFramework, scoreClass } from '@/api/format'
 import { useFormat } from '@/composables/useFormat'
 import { useScanEvents } from '@/composables/useScanEvents'
 import { useScanStore } from '@/stores/scan'
-import { restartReveal } from '@/directives/reveal'
+import { attachReveal, restartReveal } from '@/directives/reveal'
 import IssueTable from '@/components/IssueTable.vue'
 import StatTile from '@/components/StatTile.vue'
+const ProjectAiSummaryCard = defineAsyncComponent(
+  () => import('@/components/project/ProjectAiSummaryCard.vue'),
+)
 const ProjectGateSettingsTab = defineAsyncComponent(
   () => import('@/components/project/ProjectGateSettingsTab.vue'),
 )
@@ -414,14 +417,36 @@ onMounted(async () => {
   if (inFlight.value && !scanConnected.value) schedulePoll()
 })
 
-onBeforeUnmount(() => clearTimeout(pollTimer))
+const tabsRef = ref<{ $el?: HTMLElement } | null>(null)
+let detachTabsHeaderReveal: (() => void) | null = null
+
+// 仅把 el-tabs 内部的选项栏（.el-tabs__header）接入 v-reveal，
+// 既让标签选项栏与上下区块同步渐入渐出，又避免包裹整个 el-tabs 干扰面板测量
+watch(
+  tabsRef,
+  (inst) => {
+    detachTabsHeaderReveal?.()
+    detachTabsHeaderReveal = null
+    const header = inst?.$el?.querySelector<HTMLElement>('.el-tabs__header')
+    if (header) {
+      detachTabsHeaderReveal = attachReveal(header)
+    }
+  },
+  { flush: 'post' },
+)
+
+onBeforeUnmount(() => {
+  clearTimeout(pollTimer)
+  detachTabsHeaderReveal?.()
+  detachTabsHeaderReveal = null
+})
 </script>
 
 <template>
   <div v-loading="loading" class="detail">
     <template v-if="project">
       <!-- 与 IssueDetailView 的面包屑保持一致 -->
-      <nav class="crumbs">
+      <nav class="crumbs" v-reveal>
         <el-button text :icon="'ArrowLeft'" @click="router.push({ name: 'projects' })">
           {{ t('project.backToProjects') }}
         </el-button>
@@ -677,10 +702,9 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
         />
       </section>
 
-      <!-- el-tabs 自己不挂 v-reveal：它挂载时要测量 tab bar 宽度和面板尺寸，
-           在 translateY 的状态下测量会算错布局。下面是每个标签页各自的入场容器，
+      <!-- el-tabs 仅头部选项栏由 attachReveal 接入整页渐入渐出，下方各标签页各自负责面板入场，
            切换标签时由 watch(activeTab) 调用 restartReveal 重播。 -->
-      <el-tabs v-model="activeTab" class="tabs">
+      <el-tabs ref="tabsRef" v-model="activeTab" class="tabs">
         <el-tab-pane name="issues">
           <template #label>
             {{ t('project.tabIssues') }}
@@ -717,6 +741,17 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
             :exporting-id="exportingId"
             @export="exportReport"
           />
+        </el-tab-pane>
+
+        <el-tab-pane :label="t('project.tabAi')" name="ai" lazy>
+          <div data-tab="ai" v-reveal>
+            <ProjectAiSummaryCard
+              v-if="latest && project"
+              :project-id="project.id"
+              :analysis-id="latest.id"
+            />
+            <el-empty v-else :description="t('project.runScanToSeeIssues')" />
+          </div>
         </el-tab-pane>
 
         <el-tab-pane :label="t('project.tabSettings')" name="settings" lazy>

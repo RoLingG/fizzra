@@ -122,27 +122,44 @@ function ensureObservers(): boolean {
   return true
 }
 
-export const reveal: Directive<HTMLElement> = {
-  mounted(el) {
-    el.classList.add('reveal')
+/**
+ * 以命令式方式将单个 DOM 节点接入 v-reveal 进出场观察器并返回清理函数
+ *
+ * 用于第三方组件内部生成的子元素（如 el-tabs 内部的 .el-tabs__header），
+ * 使其能随整页滚动一起渐入渐出而不影响外层面板尺寸测量
+ */
+export function attachReveal(el: HTMLElement): () => void {
+  el.classList.add('reveal')
 
-    if (!ensureObservers()) {
-      el.classList.add('revealed')
-      REPLAY.set(el, () => replayNow(el))
-      return
-    }
-
+  if (!ensureObservers()) {
+    el.classList.add('revealed')
+    REPLAY.set(el, () => replayNow(el))
+  } else {
     scheduleMountReveal(el)
     enterObserver!.observe(el)
     exitObserver!.observe(el)
     REPLAY.set(el, () => replayNow(el))
-  },
+  }
 
-  unmounted(el) {
+  return () => {
     pendingMount.delete(el)
     enterObserver?.unobserve(el)
     exitObserver?.unobserve(el)
     REPLAY.delete(el)
     ROUND.delete(el)
+    el.classList.remove('reveal', 'revealed', 'is-down')
+  }
+}
+
+const DETACH = new WeakMap<HTMLElement, () => void>()
+
+export const reveal: Directive<HTMLElement> = {
+  mounted(el) {
+    DETACH.set(el, attachReveal(el))
+  },
+
+  unmounted(el) {
+    DETACH.get(el)?.()
+    DETACH.delete(el)
   },
 }

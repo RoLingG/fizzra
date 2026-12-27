@@ -30,6 +30,7 @@ import (
 	"github.com/rolingg/fizzra/backend/internal/config"
 	"github.com/rolingg/fizzra/backend/internal/engine"
 	"github.com/rolingg/fizzra/backend/internal/logger"
+	"github.com/rolingg/fizzra/backend/internal/mcp"
 	"github.com/rolingg/fizzra/backend/internal/model"
 	"github.com/rolingg/fizzra/backend/internal/rule"
 	"github.com/rolingg/fizzra/backend/internal/service"
@@ -126,6 +127,7 @@ var commands = []command{
 	{names: []string{"rules"}, run: cmdRules},
 	{names: []string{"projects", "project"}, run: cmdProjects},
 	{names: []string{"analyzers"}, run: cmdAnalyzers},
+	{names: []string{"mcp"}, run: cmdMCP},
 	{names: []string{"version"}, standalone: cmdVersion},
 }
 
@@ -594,6 +596,65 @@ func cmdServe(app *App, args []string) int {
 }
 
 // ---------------------------------------------------------------------------
+// mcp
+// ---------------------------------------------------------------------------
+
+const mcpUsage = `Usage: fizzra mcp [flags]
+
+Starts Fizzra as a stdio Model Context Protocol (MCP) server for AI coding
+agents (Claude Code, Codex, Cursor, GoLand AI, etc.). JSON-RPC messages flow
+over stdin/stdout while diagnostic logs remain strictly on stderr.
+
+Flags:
+  --offline             Disable analyzer network access for this MCP session
+
+Tools exposed:
+  fizzra_scan           Run a deterministic scan on a local directory or project
+  fizzra_list_issues    Filter and paginate issues from an analysis
+  fizzra_get_issue      Fetch full diagnostic context and safe source window
+  fizzra_verify         Re-run affected analyzers to verify fixes without false passes
+  fizzra_gate_status    Show exact quality gate thresholds vs current violations
+
+Examples:
+  fizzra mcp
+  fizzra mcp --offline`
+
+func cmdMCP(app *App, args []string) int {
+	if hasHelp(args) {
+		fmt.Println(mcpUsage)
+		return 0
+	}
+
+	for _, arg := range args {
+		switch arg {
+		case "--offline":
+			app.Cfg.SetOffline(true)
+		default:
+			fmt.Fprintf(os.Stderr, "unknown argument %q\n\n%s\n", arg, mcpUsage)
+			return 2
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv := mcp.NewServer(mcp.ServerOptions{
+		Svc:     app.Svc,
+		Data:    app.Data,
+		Engine:  app.Engine,
+		Cfg:     app.Cfg,
+		Log:     app.Log,
+		Version: service.Version,
+	})
+	app.Log.Info("fizzra mcp stdio server started", "version", service.Version)
+	if err := srv.ServeStdio(ctx, os.Stdin, os.Stdout); err != nil {
+		app.Log.Error("mcp server exited with error", "err", err)
+		return 1
+	}
+	return 0
+}
+
+// ---------------------------------------------------------------------------
 // 各命令行命令共用的辅助函数
 // ---------------------------------------------------------------------------
 
@@ -695,6 +756,7 @@ Commands:
   rules                 List, export or check the rule set
   projects              List registered projects
   analyzers             Show analyzer availability
+  mcp                   Start the stdio MCP server for AI coding agents
   version               Print the version
   help                  Show this message
 
