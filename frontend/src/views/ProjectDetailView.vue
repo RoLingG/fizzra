@@ -51,10 +51,43 @@ const scanStore = useScanStore()
 
 const loading = ref(true)
 const scanning = ref(false)
+const scanDropdownRef = ref<{ $el?: HTMLElement } | null>(null)
+
+/**
+ * Element Plus 的 split-button 默认以右侧箭头按钮为 popper 锚点
+ * 这里按按钮组与箭头按钮的实时中心差值做水平补偿，让下拉框与整个「立即扫描」按钮共用同一条垂直中线
+ */
+const scanModePopperOptions = {
+  modifiers: [
+    {
+      name: 'offset',
+      options: {
+        offset: () => {
+          const root = scanDropdownRef.value?.$el
+          const groupEl = root?.querySelector<HTMLElement>('.el-button-group')
+          const caretEl = root?.querySelector<HTMLElement>('.el-dropdown__caret-button')
+          if (!groupEl || !caretEl) return [0, 8]
+          const groupRect = groupEl.getBoundingClientRect()
+          const caretRect = caretEl.getBoundingClientRect()
+          const skidding =
+            groupRect.left + groupRect.width / 2 - (caretRect.left + caretRect.width / 2)
+          return [Math.round(skidding), 8]
+        },
+      },
+    },
+    {
+      name: 'preventOverflow',
+      options: {
+        padding: 12,
+      },
+    },
+  ],
+}
 
 /** 预检弹窗状态及被阻塞的分析器 */
 const preflightOpen = ref(false)
 const preflightItems = ref<BlockedAnalyzer[]>([])
+const pendingScanScope = ref<'full' | 'changed'>('full')
 const overview = ref<ProjectOverview | null>(null)
 const stats = ref<IssueStats | null>(null)
 let statsAnalysisId = ''
@@ -246,8 +279,9 @@ watch(
 )
 
 // 缺工具时先预检，由用户决定安装还是仍然扫描。预检失败不阻断扫描
-async function startScan() {
+async function startScan(scope: 'full' | 'changed' = 'full') {
   if (scanning.value || inFlight.value) return
+  pendingScanScope.value = scope
   scanning.value = true
   try {
     let blocked: BlockedAnalyzer[] = []
@@ -263,7 +297,7 @@ async function startScan() {
       return // 由弹窗中的按钮继续
     }
 
-    await runScan()
+    await runScan(scope)
   } catch (error) {
     reportError(error, t('errors.startScan'))
   } finally {
@@ -272,11 +306,11 @@ async function startScan() {
 }
 
 /** 真正提交一次扫描，在预检通过或用户选择「仍然扫描」后调用 */
-async function runScan() {
+async function runScan(scope: 'full' | 'changed' = 'full') {
   scanning.value = true
   try {
-    await analysisApi.start(props.id)
-    ElMessage.success(t('project.scanQueued'))
+    await analysisApi.start(props.id, undefined, scope === 'changed' ? { scope: 'changed' } : undefined)
+    ElMessage.success(scope === 'changed' ? t('project.scanChangedQueued') : t('project.scanQueued'))
     await load(false)
   } catch (error) {
     reportError(error, t('errors.startScan'))
@@ -306,7 +340,7 @@ async function cancelRunning() {
 /** 用户在预检弹窗中选择了「仍然扫描」 */
 function scanAnyway() {
   preflightOpen.value = false
-  void runScan()
+  void runScan(pendingScanScope.value)
 }
 
 /** 跳转到系统页的多渠道安装说明区 */
@@ -412,6 +446,12 @@ async function saveModules(payload: { modules: ProjectModule[]; language?: strin
   }
 }
 
+/** 问题状态改变后立即刷新项目概览、评分、门禁与统计聚合 */
+async function handleTriageChanged() {
+  statsAnalysisId = ''
+  await load(false)
+}
+
 onMounted(async () => {
   await load()
   if (inFlight.value && !scanConnected.value) schedulePoll()
@@ -489,7 +529,42 @@ onBeforeUnmount(() => {
           >
             {{ canceling || cancelPending ? t('project.canceling') : t('project.cancelScan') }}
           </el-button>
-          <el-button v-else :icon="'Refresh'" :loading="scanning" @click="startScan">
+          <el-dropdown
+            v-else-if="project.localPath"
+            ref="scanDropdownRef"
+            split-button
+            :disabled="scanning"
+            :show-arrow="false"
+            popper-class="scan-mode-popper"
+            placement="bottom"
+            :popper-options="scanModePopperOptions"
+            @click="startScan('full')"
+            @command="(cmd: 'full' | 'changed') => startScan(cmd)"
+          >
+            {{ scanning ? t('project.queuing') : t('project.scanNow') }}
+            <template #dropdown>
+              <el-dropdown-menu class="scan-mode-menu">
+                <el-dropdown-item command="full">
+                  <div class="scan-opt">
+                    <div class="scan-opt-head">
+                      <span class="scan-opt-title">{{ t('project.scanFullTitle') }}</span>
+                      <span class="scan-opt-badge">{{ t('project.scanDefaultTag') }}</span>
+                    </div>
+                    <span class="scan-opt-desc">{{ t('project.scanFullDesc') }}</span>
+                  </div>
+                </el-dropdown-item>
+                <el-dropdown-item command="changed">
+                  <div class="scan-opt">
+                    <div class="scan-opt-head">
+                      <span class="scan-opt-title">{{ t('project.scanChangedTitle') }}</span>
+                    </div>
+                    <span class="scan-opt-desc">{{ t('project.scanChangedDesc') }}</span>
+                  </div>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-button v-else :icon="'Refresh'" :loading="scanning" @click="startScan('full')">
             {{ scanning ? t('project.queuing') : t('project.scanNow') }}
           </el-button>
         </div>
@@ -662,10 +737,16 @@ onBeforeUnmount(() => {
           :value="latest?.totalIssues ?? t('common.none')"
           :hint="
             latest
-              ? t('project.hintCriticalError', {
-                  critical: latest.criticalIssues,
-                  errors: latest.errorIssues,
-                })
+              ? (latest.suppressedIssues ?? 0) > 0
+                ? t('project.hintCriticalErrorSuppressed', {
+                    critical: latest.criticalIssues,
+                    errors: latest.errorIssues,
+                    suppressed: latest.suppressedIssues,
+                  })
+                : t('project.hintCriticalError', {
+                    critical: latest.criticalIssues,
+                    errors: latest.errorIssues,
+                  })
               : ''
           "
         />
@@ -715,6 +796,8 @@ onBeforeUnmount(() => {
               <IssueTable
                 :analysis-id="latest.id"
                 :analyzers="latest.analyzers ?? undefined"
+                :suppressed-count="latest.suppressedIssues ?? 0"
+                @triage-changed="handleTriageChanged"
               />
             </section>
             <el-empty v-else :description="t('project.runScanToSeeIssues')" />
@@ -740,6 +823,7 @@ onBeforeUnmount(() => {
             :history="history"
             :exporting-id="exportingId"
             @export="exportReport"
+            @triage-changed="handleTriageChanged"
           />
         </el-tab-pane>
 
@@ -961,6 +1045,58 @@ onBeforeUnmount(() => {
   /* 失败原因可能多行，pre-line 保留其中的换行 */
   white-space: pre-line;
   overflow-wrap: anywhere;
+}
+
+:global(.scan-mode-popper.el-popper) {
+  border-radius: var(--r-md) !important;
+  border: 1px solid var(--border) !important;
+  box-shadow: var(--shadow-md, 0 10px 28px rgba(0, 0, 0, 0.12)) !important;
+  overflow: hidden;
+}
+
+:global(.scan-mode-popper .el-dropdown-menu) {
+  padding: 6px !important;
+  min-width: 224px;
+}
+
+:global(.scan-mode-popper .el-dropdown-menu__item) {
+  padding: 8px 10px !important;
+  border-radius: var(--r-sm);
+  line-height: 1.35 !important;
+  height: auto !important;
+  align-items: flex-start !important;
+}
+
+:global(.scan-mode-popper .scan-opt) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+:global(.scan-mode-popper .scan-opt-head) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+:global(.scan-mode-popper .scan-opt-title) {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+:global(.scan-mode-popper .scan-opt-badge) {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-strong);
+  color: var(--text-muted);
+}
+
+:global(.scan-mode-popper .scan-opt-desc) {
+  font-size: 11.5px;
+  color: var(--text-muted);
 }
 
 .tiles {

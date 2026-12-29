@@ -12,6 +12,7 @@ import AnalyzerGridPanel from '@/components/system/AnalyzerGridPanel.vue'
 import AnalyzerSettingsDrawer from '@/components/system/AnalyzerSettingsDrawer.vue'
 import AiProvidersPanel from '@/components/system/AiProvidersPanel.vue'
 import CiTemplateCard from '@/components/system/CiTemplateCard.vue'
+import ConcurrencyPanel from '@/components/system/ConcurrencyPanel.vue'
 import DirBrowserDialog from '@/components/system/DirBrowserDialog.vue'
 import HelpTip from '@/components/HelpTip.vue'
 import MissingToolsPanel from '@/components/system/MissingToolsPanel.vue'
@@ -23,6 +24,7 @@ const { info, unavailable } = storeToRefs(systemStore)
 
 const loading = ref(!info.value)
 const savingOffline = ref(false)
+const savingConcurrency = ref(false)
 const savingOption = ref('')
 const toolDirError = ref('')
 const savingToolDirs = ref(false)
@@ -86,6 +88,18 @@ async function setOffline(enabled: boolean) {
     reportError(error, t('errors.loadSystem'))
   } finally {
     savingOffline.value = false
+  }
+}
+
+async function setConcurrency(concurrency: number, heavyConcurrency: number) {
+  savingConcurrency.value = true
+  try {
+    await systemStore.setConcurrency(concurrency, heavyConcurrency)
+    ElMessage.success(t('system.concurrencySaved'))
+  } catch (error) {
+    reportError(error, t('errors.loadSystem'))
+  } finally {
+    savingConcurrency.value = false
   }
 }
 
@@ -255,6 +269,16 @@ onMounted(async () => {
           </span>
         </div>
       </section>
+
+      <ConcurrencyPanel
+        :cpu-count="info.cpuCount ?? 0"
+        :concurrency="info.scanConcurrency ?? info.defaultConcurrency ?? 4"
+        :heavy-concurrency="info.heavyConcurrency ?? info.defaultHeavyConcurrency ?? 2"
+        :default-concurrency="info.defaultConcurrency ?? 4"
+        :default-heavy-concurrency="info.defaultHeavyConcurrency ?? 2"
+        :saving="savingConcurrency"
+        @save="setConcurrency"
+      />
 
       <AiProvidersPanel :offline="info.offline" />
 

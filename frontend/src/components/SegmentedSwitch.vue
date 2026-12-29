@@ -18,12 +18,14 @@ const props = withDefaults(
     ariaLabel?: string
     size?: 'sm' | 'md'
     tone?: 'surface' | 'accent'
+    block?: boolean
     disabled?: boolean
   }>(),
   {
     ariaLabel: '',
     size: 'sm',
     tone: 'surface',
+    block: false,
     disabled: false,
   },
 )
@@ -117,7 +119,7 @@ onBeforeUnmount(() => {
   <div
     ref="trackRef"
     class="fz-seg-track"
-    :class="[`is-${size}`, `tone-${tone}`, { 'is-ready': ready, 'is-disabled': disabled }]"
+    :class="[`is-${size}`, `tone-${tone}`, { 'is-block': block, 'is-ready': ready, 'is-disabled': disabled }]"
     role="radiogroup"
     :aria-label="ariaLabel || undefined"
     @keydown="onKeydown"
@@ -163,6 +165,27 @@ onBeforeUnmount(() => {
   --track-pad: 3px;
   border-radius: var(--r-md);
   background: var(--bg-sunken);
+}
+
+.fz-seg-track.is-block {
+  display: flex;
+  width: 100%;
+  height: 32px;
+  box-sizing: border-box;
+  border-radius: var(--r-md);
+  background: var(--surface-card);
+}
+
+.fz-seg-track.is-block .fz-seg-thumb {
+  border-radius: calc(var(--r-md) - var(--track-pad));
+}
+
+.fz-seg-track.is-block .fz-seg-option {
+  flex: 1 1 0;
+  height: 100%;
+  padding: 0 10px;
+  border-radius: calc(var(--r-md) - var(--track-pad));
+  font-size: 13px;
 }
 
 .fz-seg-track.tone-accent {

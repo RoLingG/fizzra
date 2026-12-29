@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -97,10 +98,19 @@ type Config struct {
 	OnTerminal func(TerminalEvent)
 }
 
+// defaultQueueWorkers 按宿主机核数保守决定后台同时扫描的项目数
+// 弱机与双核 CI 串行扫 1 个项目，常规与高核机至多同时扫 2 个项目，避免多项目与重型分析器叠加导致 OOM
+func defaultQueueWorkers() int {
+	if runtime.NumCPU() <= 4 {
+		return 1
+	}
+	return 2
+}
+
 // DefaultConfig 返回适合单台开发机规模的配置
 func DefaultConfig() Config {
 	return Config{
-		Workers:             2,
+		Workers:             defaultQueueWorkers(),
 		BufferSize:          32,
 		EnqueueTimeout:      2 * time.Second,
 		ClearOrphansOnStart: true,

@@ -54,8 +54,10 @@ func Open(opts Options, log *slog.Logger) (*DB, error) {
 		if err := applySQLitePragmas(gdb); err != nil {
 			// 连接池已经建好了，不关就随进程活到最后
 			// 调用方拿到错误后不会再用这个 db
-			if sqlDB, closeErr := gdb.DB(); closeErr == nil {
-				_ = sqlDB.Close()
+			if sqlDB, dbErr := gdb.DB(); dbErr == nil {
+				if closeErr := sqlDB.Close(); closeErr != nil && log != nil {
+					log.Warn("failed to close database handle after pragma error", "err", closeErr)
+				}
 			}
 			return nil, err
 		}

@@ -421,13 +421,14 @@ func (h *Handler) getIssue(c *gin.Context) {
 func (h *Handler) updateIssueStatus(c *gin.Context) {
 	var body struct {
 		Status string `json:"status" binding:"required"`
+		Note   string `json:"note"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		h.badRequest(c, "status is required")
 		return
 	}
 
-	issue, err := h.Svc.SetIssueStatus(c.Request.Context(), c.Param("id"), body.Status)
+	issue, err := h.Svc.SetIssueStatus(c.Request.Context(), c.Param("id"), body.Status, body.Note)
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -442,6 +443,15 @@ func (h *Handler) analysisStats(c *gin.Context) {
 		return
 	}
 	ok(c, stats)
+}
+
+func (h *Handler) analysisDiff(c *gin.Context) {
+	diff, err := h.Svc.CompareAnalyses(c.Request.Context(), c.Query("base"), c.Param("id"))
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	ok(c, diff)
 }
 
 // ---------------------------------------------------------------------------
@@ -596,6 +606,27 @@ func (h *Handler) setOffline(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{"offline": *body.Enabled})
+}
+
+// setConcurrency 处理 PUT /api/v1/system/concurrency
+//
+// concurrency 或 heavyConcurrency 传 0 表示恢复按宿主机核数计算的自适应默认值
+func (h *Handler) setConcurrency(c *gin.Context) {
+	var body struct {
+		Concurrency      int `json:"concurrency"`
+		HeavyConcurrency int `json:"heavyConcurrency"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		h.fail(c, fmt.Errorf("%w: invalid concurrency payload", service.ErrInvalid))
+		return
+	}
+
+	info, err := h.Svc.SetConcurrency(c.Request.Context(), body.Concurrency, body.HeavyConcurrency)
+	if err != nil {
+		h.fail(c, err)
+		return
+	}
+	ok(c, info)
 }
 
 // setAnalyzerOptions 处理 PUT /api/v1/system/analyzers/:name/options

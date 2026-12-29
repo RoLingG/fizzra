@@ -67,15 +67,18 @@ type Input struct {
 
 // ScoredIssues 挑出真正计入评分的发现
 //
-// 传递依赖的漏洞默认排除：项目无法直接升级它们，计入评分会让分数随上游发版
-// 节奏波动，而不是反映被度量代码的质量。分析器开了 scoredTransitive 时，
-// 它的传递依赖发现照常计分。
+//   - 已被人工标为已忽略或误报的问题不计入评分与门禁
+//   - 传递依赖的漏洞默认排除，项目无法直接升级它们，计入评分会让分数随上游发版
+//     节奏波动，而不是反映被度量代码的质量；分析器开了 scoredTransitive 时照常计分
 //
-// 引擎与命令行都走这里，同一仓库的两条路径因此得到同一个分数
+// 引擎、命令行、MCP 与状态变更重算都走这里，确保所有路径给出同一个分数
 func ScoredIssues(issues []model.Issue, strict func(analyzerName string) bool) []model.Issue {
 	out := make([]model.Issue, 0, len(issues))
 	cache := map[string]bool{}
 	for _, issue := range issues {
+		if issue.Status != "" && issue.Status != model.IssueStatusOpen {
+			continue
+		}
 		if issue.Origin == model.OriginTransitive {
 			on, cached := cache[issue.Analyzer]
 			if !cached {

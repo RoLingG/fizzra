@@ -77,8 +77,14 @@ runs:
         set -euo pipefail
 
         case "$RUNNER_OS-$RUNNER_ARCH" in
-          Linux-X64)   asset=fizzra-linux-amd64 ;;
-          Windows-X64) asset=fizzra-windows-amd64.exe ;;
+          Linux-X64)
+            slim_asset=fizzra-cli-linux-amd64
+            full_asset=fizzra-linux-amd64
+            ;;
+          Windows-X64)
+            slim_asset=fizzra-cli-windows-amd64.exe
+            full_asset=fizzra-windows-amd64.exe
+            ;;
           *)
             echo "::error::Fizzra has no release for $RUNNER_OS-$RUNNER_ARCH. Build it from source or run it inside a container."
             exit 1
@@ -92,12 +98,10 @@ runs:
         # host is taken from the environment, which is also right on GHES.
         server="${GITHUB_SERVER_URL:-https://github.com}"
         if [ "$INPUT_VERSION" = latest ]; then
-          url="$server/RoLingG/fizzra/releases/latest/download/$asset"
+          base_url="$server/RoLingG/fizzra/releases/latest/download"
         else
-          url="$server/RoLingG/fizzra/releases/download/$INPUT_VERSION/$asset"
+          base_url="$server/RoLingG/fizzra/releases/download/$INPUT_VERSION"
         fi
-
-        echo "Downloading $url"
 
         # Always install as `fizzra` so later steps call the same command on
         # both platforms instead of the release's asset name.
@@ -106,7 +110,15 @@ runs:
         cmd="$bindir/fizzra"
         if [ "$RUNNER_OS" = Windows ]; then cmd="$cmd.exe"; fi
 
-        curl -fsSL --retry 3 -o "$cmd" "$url"
+        # Prefer the smaller `-tags noweb` CLI binary when published (v0.5.0+),
+        # falling back transparently to the full single binary for older tags.
+        slim_url="$base_url/$slim_asset"
+        full_url="$base_url/$full_asset"
+        echo "Downloading $slim_url"
+        if ! curl -fsSL --retry 3 -o "$cmd" "$slim_url"; then
+          echo "Slim CLI asset unavailable for $INPUT_VERSION; falling back to $full_url"
+          curl -fsSL --retry 3 -o "$cmd" "$full_url"
+        fi
         chmod +x "$cmd"
 
         # GITHUB_PATH only affects later steps, so the version check below uses

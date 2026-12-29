@@ -4,6 +4,8 @@ export type Severity = 'critical' | 'error' | 'warning' | 'info'
 
 export type AnalysisStatus = 'pending' | 'running' | 'canceling' | 'success' | 'failed' | 'canceled'
 
+export type AnalysisScope = 'full' | 'changed'
+
 export type GateStatus = 'passed' | 'failed' | 'skipped'
 
 export type ProjectLanguage = 'go' | 'rust' | 'python' | 'javascript' | 'java' | 'csharp' | 'cpp' | 'php'
@@ -135,6 +137,9 @@ export interface Analysis {
   trigger: string
   branch: string
   commit: string
+  scope?: AnalysisScope
+  baseRef?: string
+  changedFiles?: string[] | null
   path: string
   analyzers: string[] | null
   progress: number
@@ -149,6 +154,7 @@ export interface Analysis {
   errorIssues: number
   warningIssues: number
   infoIssues: number
+  suppressedIssues?: number
   score: number
   gateStatus: GateStatus
   gateReason: string
@@ -199,6 +205,8 @@ export interface Issue {
   /** 上一次成功分析没有匹配的指纹时为 true */
   isNew: boolean
   status: IssueStatus
+  triageNote?: string
+  triagedAt?: string
   createdAt: string
   // 'direct'/'transitive'（依赖通告）或空（源码发现），驱动标签和措辞
   origin: string
@@ -251,9 +259,62 @@ export interface TrendPoint {
 
 export interface IssueStats {
   total: number
+  suppressed?: number
   bySeverity: Record<Severity, number>
   byAnalyzer: Record<string, number>
   topRules: Array<{ rule: string; analyzer: string; severity: string; count: number }>
+}
+
+export interface AnalysisDiffSummary {
+  id: string
+  createdAt: string
+  trigger: string
+  branch?: string
+  scope?: AnalysisScope
+  score: number
+  gateStatus: GateStatus
+  totalIssues: number
+  criticalIssues: number
+  errorIssues: number
+  warningIssues: number
+  infoIssues: number
+  suppressedIssues: number
+  analyzers: string[]
+  incomplete: boolean
+}
+
+export interface AnalysisDiffDelta {
+  score: number
+  totalIssues: number
+  criticalIssues: number
+  errorIssues: number
+  warningIssues: number
+  infoIssues: number
+  suppressedIssues: number
+  avgComplexity: number
+  maxComplexity: number
+  duplication: number
+  coverage: number
+  codeLines: number
+  durationMs: number
+}
+
+export interface AnalysisDiff {
+  projectId: string
+  base: AnalysisDiffSummary
+  target: AnalysisDiffSummary
+  delta: AnalysisDiffDelta
+  gateChanged: boolean
+  analyzersMatch: boolean
+  addedAnalyzers?: string[]
+  removedAnalyzers?: string[]
+  comparableWarning?: string
+  addedCount: number
+  resolvedCount: number
+  persistedCount: number
+  added: Issue[]
+  resolved: Issue[]
+  persisted: Issue[]
 }
 
 export interface ProjectOverview {
@@ -339,6 +400,12 @@ export interface SystemInfo {
   toolDirs?: string[]
   /** 用于在图表上画门禁线 */
   minScore: number
+  /** 宿主机逻辑线程数与当前/默认扫描并发设置 */
+  cpuCount?: number
+  scanConcurrency?: number
+  heavyConcurrency?: number
+  defaultConcurrency?: number
+  defaultHeavyConcurrency?: number
 }
 
 export interface DirEntry {

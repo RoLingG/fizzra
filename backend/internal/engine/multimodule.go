@@ -243,10 +243,9 @@ func rebaseRelPath(repoRoot, modPath, raw string) string {
 func combineMetrics(snapshots []analyzer.MetricsSnapshot) model.Metrics {
 	nonEmpty := make([]analyzer.MetricsSnapshot, 0, len(snapshots))
 	for _, s := range snapshots {
-		if s.Files == 0 && s.Lines == 0 {
-			continue
+		if s.Files > 0 || s.Lines > 0 {
+			nonEmpty = append(nonEmpty, s)
 		}
-		nonEmpty = append(nonEmpty, s)
 	}
 	if len(nonEmpty) == 0 {
 		return model.Metrics{}
@@ -261,119 +260,110 @@ func combineMetrics(snapshots []analyzer.MetricsSnapshot) model.Metrics {
 		DuplicateBlocks:  []model.DuplicateBlock{},
 		LargestFiles:     []model.FileSize{},
 	}
-
-	var (
-		weightedComplexity float64
-		weightedDupCode    float64
-		weightedDupLines   float64
-		weightedCov        float64
-		covWeight          int
-	)
-
+	var acc metricAccumulator
 	for _, s := range nonEmpty {
-		out.Files += s.Files
-		out.Lines += s.Lines
-		out.CodeLines += s.CodeLines
-		out.CommentLines += s.CommentLines
-		out.BlankLines += s.BlankLines
-		out.Functions += s.Functions
-		out.DuplicateBlockTotal += s.DuplicateBlockTotal
-		out.TestFiles += s.TestFiles
-		out.TestFunctions += s.TestFunctions
+		acc.add(&out, s)
+	}
+	acc.finalize(&out)
+	sortAndTrimMetrics(&out)
+	return out
+}
 
-		if s.MaxComplexity > out.MaxComplexity {
-			out.MaxComplexity = s.MaxComplexity
-		}
-		if s.Functions > 0 {
-			weightedComplexity += s.AvgComplexity * float64(s.Functions)
-		}
-		if s.CodeLines > 0 {
-			weightedDupCode += s.Duplication * float64(s.CodeLines)
-		}
-		if s.Lines > 0 {
-			weightedDupLines += s.Duplication * float64(s.Lines)
-		}
-		if s.Coverage > 0 {
-			w := max(s.CodeLines, 1)
-			weightedCov += s.Coverage * float64(w)
-			covWeight += w
-		}
+type metricAccumulator struct {
+	weightedComplexity float64
+	weightedDupCode    float64
+	weightedDupLines   float64
+	weightedCov        float64
+	covWeight          int
+}
 
-		for _, f := range s.ComplexFunctions {
-			out.ComplexFunctions = append(out.ComplexFunctions, model.ComplexFunction(f))
-		}
-		for _, f := range s.LongFunctions {
-			out.LongFunctions = append(out.LongFunctions, model.ComplexFunction(f))
-		}
-		for _, b := range s.DuplicateBlocks {
-			out.DuplicateBlocks = append(out.DuplicateBlocks, model.DuplicateBlock{
-				Lines:   b.Lines,
-				Tokens:  b.Tokens,
-				Files:   b.Files,
-				Snippet: b.Snippet,
-			})
-		}
-		for _, f := range s.LargestFiles {
-			out.LargestFiles = append(out.LargestFiles, model.FileSize(f))
-		}
+func (a *metricAccumulator) add(out *model.Metrics, s analyzer.MetricsSnapshot) {
+	out.Files += s.Files
+	out.Lines += s.Lines
+	out.CodeLines += s.CodeLines
+	out.CommentLines += s.CommentLines
+	out.BlankLines += s.BlankLines
+	out.Functions += s.Functions
+	out.DuplicateBlockTotal += s.DuplicateBlockTotal
+	out.TestFiles += s.TestFiles
+	out.TestFunctions += s.TestFunctions
+
+	if s.MaxComplexity > out.MaxComplexity {
+		out.MaxComplexity = s.MaxComplexity
+	}
+	if s.Functions > 0 {
+		a.weightedComplexity += s.AvgComplexity * float64(s.Functions)
+	}
+	if s.CodeLines > 0 {
+		a.weightedDupCode += s.Duplication * float64(s.CodeLines)
+	}
+	if s.Lines > 0 {
+		a.weightedDupLines += s.Duplication * float64(s.Lines)
+	}
+	if s.Coverage > 0 {
+		w := max(s.CodeLines, 1)
+		a.weightedCov += s.Coverage * float64(w)
+		a.covWeight += w
 	}
 
+	for _, f := range s.ComplexFunctions {
+		out.ComplexFunctions = append(out.ComplexFunctions, model.ComplexFunction(f))
+	}
+	for _, f := range s.LongFunctions {
+		out.LongFunctions = append(out.LongFunctions, model.ComplexFunction(f))
+	}
+	for _, b := range s.DuplicateBlocks {
+		out.DuplicateBlocks = append(out.DuplicateBlocks, model.DuplicateBlock{
+			Lines: b.Lines, Tokens: b.Tokens, Files: b.Files, Snippet: b.Snippet,
+		})
+	}
+	for _, f := range s.LargestFiles {
+		out.LargestFiles = append(out.LargestFiles, model.FileSize(f))
+	}
+}
+
+func (a *metricAccumulator) finalize(out *model.Metrics) {
 	if out.Functions > 0 {
-		out.AvgComplexity = round2(weightedComplexity / float64(out.Functions))
+		out.AvgComplexity = round2(a.weightedComplexity / float64(out.Functions))
 	}
 	if out.CodeLines > 0 {
-		out.Duplication = round2(weightedDupCode / float64(out.CodeLines))
+		out.Duplication = round2(a.weightedDupCode / float64(out.CodeLines))
 	} else if out.Lines > 0 {
-		out.Duplication = round2(weightedDupLines / float64(out.Lines))
+		out.Duplication = round2(a.weightedDupLines / float64(out.Lines))
 	}
-	if covWeight > 0 {
-		out.Coverage = round2(weightedCov / float64(covWeight))
+	if a.covWeight > 0 {
+		out.Coverage = round2(a.weightedCov / float64(a.covWeight))
 	}
+}
 
+func sortAndTrimMetrics(out *model.Metrics) {
 	slices.SortStableFunc(out.ComplexFunctions, func(a, b model.ComplexFunction) int {
-		return cmp.Or(
-			cmp.Compare(b.Complexity, a.Complexity),
-			cmp.Compare(b.Length, a.Length),
-			cmp.Compare(a.File, b.File),
-		)
+		return cmp.Or(cmp.Compare(b.Complexity, a.Complexity), cmp.Compare(b.Length, a.Length), cmp.Compare(a.File, b.File))
 	})
 	if len(out.ComplexFunctions) > 25 {
 		out.ComplexFunctions = out.ComplexFunctions[:25]
 	}
 
 	slices.SortStableFunc(out.LongFunctions, func(a, b model.ComplexFunction) int {
-		return cmp.Or(
-			cmp.Compare(b.Length, a.Length),
-			cmp.Compare(b.Complexity, a.Complexity),
-			cmp.Compare(a.File, b.File),
-		)
+		return cmp.Or(cmp.Compare(b.Length, a.Length), cmp.Compare(b.Complexity, a.Complexity), cmp.Compare(a.File, b.File))
 	})
 	if len(out.LongFunctions) > 25 {
 		out.LongFunctions = out.LongFunctions[:25]
 	}
 
 	slices.SortStableFunc(out.DuplicateBlocks, func(a, b model.DuplicateBlock) int {
-		return cmp.Or(
-			cmp.Compare(len(b.Files)*b.Lines, len(a.Files)*a.Lines),
-			cmp.Compare(b.Lines, a.Lines),
-		)
+		return cmp.Or(cmp.Compare(len(b.Files)*b.Lines, len(a.Files)*a.Lines), cmp.Compare(b.Lines, a.Lines))
 	})
 	if len(out.DuplicateBlocks) > 20 {
 		out.DuplicateBlocks = out.DuplicateBlocks[:20]
 	}
 
 	slices.SortStableFunc(out.LargestFiles, func(a, b model.FileSize) int {
-		return cmp.Or(
-			cmp.Compare(b.Code, a.Code),
-			cmp.Compare(b.Lines, a.Lines),
-			cmp.Compare(a.File, b.File),
-		)
+		return cmp.Or(cmp.Compare(b.Code, a.Code), cmp.Compare(b.Lines, a.Lines), cmp.Compare(a.File, b.File))
 	})
 	if len(out.LargestFiles) > 20 {
 		out.LargestFiles = out.LargestFiles[:20]
 	}
-
-	return out
 }
 
 func round2(v float64) float64 {
@@ -387,6 +377,51 @@ func round2(v float64) float64 {
 //   - 任一模块失败则该分析器记为失败，并在错误信息前标注子模块路径以便定位
 //   - 无失败且至少一个模块成功完成，则该分析器记为已完成（不因另一模块无对应输入而误标跳过）
 //   - 仅当全部模块均跳过时记为跳过，并去重合并跳过原因与缺失工具
+type collapsedTaskGroup struct {
+	name         string
+	issues       []analyzer.Issue
+	errParts     []string
+	anyCompleted bool
+	skipReasons  []string
+	skippedTools []string
+}
+
+func (g *collapsedTaskGroup) absorb(tr taskResult) {
+	r := tr.result
+	if len(r.Issues) > 0 {
+		g.issues = append(g.issues, r.Issues...)
+	}
+	switch {
+	case r.Err != nil:
+		g.errParts = append(g.errParts, prefixModuleText(tr.modPath, r.Err.Error()))
+	case r.Skipped:
+		g.absorbSkipped(tr.modPath, r.SkipReason, r.SkippedTools)
+	default:
+		g.anyCompleted = true
+	}
+}
+
+func (g *collapsedTaskGroup) absorbSkipped(modPath, reason string, tools []string) {
+	if reason != "" {
+		tagged := prefixModuleText(modPath, reason)
+		if !slices.Contains(g.skipReasons, tagged) {
+			g.skipReasons = append(g.skipReasons, tagged)
+		}
+	}
+	for _, tool := range tools {
+		if tool != "" && !slices.Contains(g.skippedTools, tool) {
+			g.skippedTools = append(g.skippedTools, tool)
+		}
+	}
+}
+
+func prefixModuleText(modPath, text string) string {
+	if modPath != "" && modPath != "." {
+		return fmt.Sprintf("[%s] %s", modPath, text)
+	}
+	return text
+}
+
 func collapseTaskResults(raw []taskResult, multiModule bool) []analyzer.AnalysisResult {
 	if !multiModule {
 		out := make([]analyzer.AnalysisResult, len(raw))
@@ -396,54 +431,17 @@ func collapseTaskResults(raw []taskResult, multiModule bool) []analyzer.Analysis
 		return out
 	}
 
-	type grouped struct {
-		name         string
-		issues       []analyzer.Issue
-		errParts     []string
-		anyCompleted bool
-		skipReasons  []string
-		skippedTools []string
-	}
-
 	order := make([]string, 0, len(raw))
-	byName := make(map[string]*grouped, len(raw))
-
+	byName := make(map[string]*collapsedTaskGroup, len(raw))
 	for _, tr := range raw {
-		r := tr.result
-		g, ok := byName[r.Analyzer]
+		name := tr.result.Analyzer
+		g, ok := byName[name]
 		if !ok {
-			g = &grouped{name: r.Analyzer}
-			byName[r.Analyzer] = g
-			order = append(order, r.Analyzer)
+			g = &collapsedTaskGroup{name: name}
+			byName[name] = g
+			order = append(order, name)
 		}
-		if len(r.Issues) > 0 {
-			g.issues = append(g.issues, r.Issues...)
-		}
-		switch {
-		case r.Err != nil:
-			msg := r.Err.Error()
-			if tr.modPath != "" && tr.modPath != "." {
-				msg = fmt.Sprintf("[%s] %s", tr.modPath, msg)
-			}
-			g.errParts = append(g.errParts, msg)
-		case r.Skipped:
-			if r.SkipReason != "" {
-				reason := r.SkipReason
-				if tr.modPath != "" && tr.modPath != "." {
-					reason = fmt.Sprintf("[%s] %s", tr.modPath, reason)
-				}
-				if !slices.Contains(g.skipReasons, reason) {
-					g.skipReasons = append(g.skipReasons, reason)
-				}
-			}
-			for _, tool := range r.SkippedTools {
-				if tool != "" && !slices.Contains(g.skippedTools, tool) {
-					g.skippedTools = append(g.skippedTools, tool)
-				}
-			}
-		default:
-			g.anyCompleted = true
-		}
+		g.absorb(tr)
 	}
 
 	out := make([]analyzer.AnalysisResult, 0, len(order))

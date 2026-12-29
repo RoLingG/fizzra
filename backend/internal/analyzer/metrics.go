@@ -9,6 +9,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -79,8 +80,6 @@ func (a *MetricsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		issues                                          []Issue
 	)
 
-	// 本项目对应语言的源文件。行数统计、文件大小和重复度是基于文本的，对它们
-	// 都适用，下面那趟 AST 遍历才是需要按语言解析器的部分
 	sourceFiles := metricsFiles(actx)
 	for _, fi := range sourceFiles {
 		if err := actx.Err(); err != nil {
@@ -99,163 +98,29 @@ func (a *MetricsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 			testFiles++
 		}
 
-		// 行的分类基于文本，因为解析器的注释流不会告诉我们空行的情况
-		// 注释形式依语言而异，所以取自语法定义而不是写死 Go 的
-		var inBlockComment bool
-		fileCode := 0
-		for _, line := range fileLines {
-			totalLines++
-			trimmed := strings.TrimSpace(line)
-			switch {
-			case trimmed == "":
-				blankLines++
-			case inBlockComment:
-				commentLines++
-				if strings.Contains(trimmed, syntax.blockClose) {
-					inBlockComment = false
-				}
-			case syntax.isLineComment(trimmed):
-				commentLines++
-			case syntax.blockOpen != "" && strings.HasPrefix(trimmed, syntax.blockOpen):
-				commentLines++
-				if !strings.Contains(trimmed, syntax.blockClose) {
-					inBlockComment = true
-				}
-			default:
-				codeLines++
-				fileCode++
-			}
-		}
-
-		fileSizes = append(fileSizes, FileSize{
-			File:   fi.Rel,
-			Lines:  len(fileLines),
-			Code:   fileCode,
-			IsTest: isTest,
-		})
+		fileCode, fileComments, fileBlanks := classifyFileLines(fileLines, syntax)
+		totalLines += len(fileLines)
+		codeLines += fileCode
+		commentLines += fileComments
+		blankLines += fileBlanks
+		fileSizes = append(fileSizes, FileSize{File: fi.Rel, Lines: len(fileLines), Code: fileCode, IsTest: isTest})
 
 		skipTestMetrics := actx.IgnoreTests && (isTest || IsTestPath(actx.ProjectLanguage, fi.Rel))
-
-		// Go 用 AST 精确计算；其余语言走词法近似，结果标记为估算值
 		if actx.ProjectLanguage != "" && actx.ProjectLanguage != modelLanguageGo {
-			if skipTestMetrics {
-				continue
-			}
-			for _, fn := range approxComplexity(fi.Rel, string(raw), approxRules) {
-				functions = append(functions, ComplexFunction{
-					File:       fi.Rel,
-					Name:       fn.Name,
-					Line:       fn.Line,
-					Complexity: fn.Complexity,
-					Length:     fn.Length,
-				})
-				if fn.Complexity > a.complexityThreshold {
-					issues = append(issues, Issue{
-						Analyzer: a.Name(),
-						Rule:     "high-complexity",
-						Severity: severityForComplexity(fn.Complexity, a.complexityThreshold),
-						Message:  fmt.Sprintf("%s has an estimated cyclomatic complexity of %d (threshold %d)", fn.Name, fn.Complexity, a.complexityThreshold),
-						Advice:   "Split the function along its decision points. Each extracted branch is usually independently testable.",
-						File:     fi.Rel,
-						Line:     fn.Line,
-						Column:   1,
-					})
-				}
-				if fn.Length > a.functionLengthThreshold {
-					issues = append(issues, Issue{
-						Analyzer: a.Name(),
-						Rule:     "long-function",
-						Severity: SeverityInfo,
-						Message:  fmt.Sprintf("%s is %d lines long (threshold %d)", fn.Name, fn.Length, a.functionLengthThreshold),
-						Advice:   "Extract cohesive blocks into named functions.",
-						File:     fi.Rel,
-						Line:     fn.Line,
-						Column:   1,
-					})
-				}
+			if !skipTestMetrics {
+				fns, approxIssues := a.analyzeApproxFile(fi.Rel, string(raw), approxRules)
+				functions = append(functions, fns...)
+				issues = append(issues, approxIssues...)
 			}
 			continue
 		}
 
-		file, err := parser.ParseFile(fileSet, fi.Abs, raw, parser.ParseComments)
-		if err != nil {
-			// 解析不了的文件仍然计入上面的行数统计，语法错误由编译器来报，我们
-			// 不重复报一遍
-			actx.Log.Debug("metrics: parse failed", "file", fi.Rel, "err", err)
-			continue
-		}
-
-		ast.Inspect(file, func(n ast.Node) bool {
-			fn, ok := n.(*ast.FuncDecl)
-			if !ok {
-				return true
-			}
-			if isTest {
-				testFunctions++
-			}
-			if skipTestMetrics {
-				return true
-			}
-
-			start := fileSet.Position(fn.Pos()).Line
-			end := fileSet.Position(fn.End()).Line
-			body := fn.Body
-			if body == nil {
-				return true // declaration without a body (assembly stub, cgo)
-			}
-
-			cf := ComplexFunction{
-				File:       fi.Rel,
-				Name:       fn.Name.Name,
-				Line:       start,
-				Complexity: cyclomaticComplexity(body),
-				Length:     end - start + 1,
-				Params:     fn.Type.Params.NumFields(),
-				Receiver:   receiverIdent(fn),
-			}
-			functions = append(functions, cf)
-
-			if cf.Complexity > a.complexityThreshold {
-				issues = append(issues, Issue{
-					Analyzer: a.Name(),
-					Rule:     "high-complexity",
-					Severity: severityForComplexity(cf.Complexity, a.complexityThreshold),
-					Message:  fmt.Sprintf("%s has cyclomatic complexity %d (threshold %d)", qualifiedName(cf), cf.Complexity, a.complexityThreshold),
-					Advice:   "Split the function along its decision points. Each extracted branch is usually independently testable.",
-					File:     fi.Rel,
-					Line:     start,
-					Column:   1,
-				})
-			}
-			if cf.Length > a.functionLengthThreshold {
-				issues = append(issues, Issue{
-					Analyzer: a.Name(),
-					Rule:     "long-function",
-					Severity: SeverityInfo,
-					Message:  fmt.Sprintf("%s is %d lines long (threshold %d)", qualifiedName(cf), cf.Length, a.functionLengthThreshold),
-					Advice:   "Extract cohesive blocks into named helpers. A long function usually hides several responsibilities.",
-					File:     fi.Rel,
-					Line:     start,
-					Column:   1,
-				})
-			}
-			if cf.Params > a.paramThreshold {
-				issues = append(issues, Issue{
-					Analyzer: a.Name(),
-					Rule:     "too-many-params",
-					Severity: SeverityInfo,
-					Message:  fmt.Sprintf("%s takes %d parameters (threshold %d)", qualifiedName(cf), cf.Params, a.paramThreshold),
-					Advice:   "Group related parameters into a request struct. It also makes future signature changes non-breaking.",
-					File:     fi.Rel,
-					Line:     start,
-					Column:   1,
-				})
-			}
-			return true
-		})
+		fns, goIssues, addedTests := a.analyzeGoFile(fileSet, fi, raw, isTest, skipTestMetrics, actx.Log)
+		testFunctions += addedTests
+		functions = append(functions, fns...)
+		issues = append(issues, goIssues...)
 	}
 
-	// 重复度需要全项目视角，所以放在逐文件那趟之后运行
 	dupPercent, dupBlocks, dupTotal, dupIssues := a.detectDuplication(actx)
 	issues = append(issues, dupIssues...)
 
@@ -285,6 +150,135 @@ func (a *MetricsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 
 	a.snapshot = metrics
 	return issues, nil
+}
+
+func classifyFileLines(fileLines []string, syntax metricsSyntax) (code, comments, blanks int) {
+	var inBlockComment bool
+	for _, line := range fileLines {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case trimmed == "":
+			blanks++
+		case inBlockComment:
+			comments++
+			if strings.Contains(trimmed, syntax.blockClose) {
+				inBlockComment = false
+			}
+		case syntax.isLineComment(trimmed):
+			comments++
+		case syntax.blockOpen != "" && strings.HasPrefix(trimmed, syntax.blockOpen):
+			comments++
+			if !strings.Contains(trimmed, syntax.blockClose) {
+				inBlockComment = true
+			}
+		default:
+			code++
+		}
+	}
+	return code, comments, blanks
+}
+
+func (a *MetricsAnalyzer) analyzeApproxFile(rel, src string, approxRules complexityRules) ([]ComplexFunction, []Issue) {
+	var functions []ComplexFunction
+	var issues []Issue
+	for _, fn := range approxComplexity(rel, src, approxRules) {
+		functions = append(functions, ComplexFunction{
+			File: rel, Name: fn.Name, Line: fn.Line, Complexity: fn.Complexity, Length: fn.Length,
+		})
+		if fn.Complexity > a.complexityThreshold {
+			issues = append(issues, Issue{
+				Analyzer: a.Name(), Rule: "high-complexity",
+				Severity: severityForComplexity(fn.Complexity, a.complexityThreshold),
+				Message:  fmt.Sprintf("%s has an estimated cyclomatic complexity of %d (threshold %d)", fn.Name, fn.Complexity, a.complexityThreshold),
+				Advice:   "Split the function along its decision points. Each extracted branch is usually independently testable.",
+				File:     rel, Line: fn.Line, Column: 1,
+			})
+		}
+		if fn.Length > a.functionLengthThreshold {
+			issues = append(issues, Issue{
+				Analyzer: a.Name(), Rule: "long-function", Severity: SeverityInfo,
+				Message: fmt.Sprintf("%s is %d lines long (threshold %d)", fn.Name, fn.Length, a.functionLengthThreshold),
+				Advice:  "Extract cohesive blocks into named functions.",
+				File:    rel, Line: fn.Line, Column: 1,
+			})
+		}
+	}
+	return functions, issues
+}
+
+func (a *MetricsAnalyzer) analyzeGoFile(
+	fileSet *token.FileSet,
+	fi FileInfo,
+	raw []byte,
+	isTest, skipTestMetrics bool,
+	log *slog.Logger,
+) ([]ComplexFunction, []Issue, int) {
+	file, err := parser.ParseFile(fileSet, fi.Abs, raw, parser.ParseComments)
+	if err != nil {
+		log.Debug("metrics: parse failed", "file", fi.Rel, "err", err)
+		return nil, nil, 0
+	}
+
+	var functions []ComplexFunction
+	var issues []Issue
+	testFunctions := 0
+	ast.Inspect(file, func(n ast.Node) bool {
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok {
+			return true
+		}
+		if isTest {
+			testFunctions++
+		}
+		if skipTestMetrics || fn.Body == nil {
+			return true
+		}
+		start := fileSet.Position(fn.Pos()).Line
+		end := fileSet.Position(fn.End()).Line
+		cf := ComplexFunction{
+			File:       fi.Rel,
+			Name:       fn.Name.Name,
+			Line:       start,
+			Complexity: cyclomaticComplexity(fn.Body),
+			Length:     end - start + 1,
+			Params:     fn.Type.Params.NumFields(),
+			Receiver:   receiverIdent(fn),
+		}
+		functions = append(functions, cf)
+		issues = append(issues, a.goFunctionIssues(cf)...)
+		return true
+	})
+	return functions, issues, testFunctions
+}
+
+func (a *MetricsAnalyzer) goFunctionIssues(cf ComplexFunction) []Issue {
+	var issues []Issue
+	if cf.Complexity > a.complexityThreshold {
+		issues = append(issues, Issue{
+			Analyzer: a.Name(), Rule: "high-complexity",
+			Severity: severityForComplexity(cf.Complexity, a.complexityThreshold),
+			Message:  fmt.Sprintf("%s has cyclomatic complexity %d (threshold %d)", qualifiedName(cf), cf.Complexity, a.complexityThreshold),
+			Advice:   "Split the function along its decision points. Each extracted branch is usually independently testable.",
+			File:     cf.File, Line: cf.Line, Column: 1,
+		})
+	}
+	if cf.Length > a.functionLengthThreshold {
+		issues = append(issues, Issue{
+			Analyzer: a.Name(), Rule: "long-function", Severity: SeverityInfo,
+			Message: fmt.Sprintf("%s is %d lines long (threshold %d)", qualifiedName(cf), cf.Length, a.functionLengthThreshold),
+			Advice:  "Extract cohesive blocks into named helpers. A long function usually hides several responsibilities.",
+			File:    cf.File, Line: cf.Line, Column: 1,
+		})
+	}
+	if cf.Params > a.paramThreshold {
+		issues = append(issues, Issue{
+			Analyzer: a.Name(), Rule: "too-many-params", Severity: SeverityInfo,
+			Message: fmt.Sprintf("%s takes %d parameters (threshold %d)", qualifiedName(cf), cf.Params, a.paramThreshold),
+			Advice:  "Group related parameters into a request struct. It also makes future signature changes non-breaking.",
+			File:    cf.File, Line: cf.Line, Column: 1,
+		})
+	}
+	return issues
 }
 
 // Metrics 返回最近一次 AnalyzeWithContext 调用产生的快照
@@ -489,22 +483,46 @@ func topLong(fns []ComplexFunction, threshold, limit int) []ComplexFunction {
 // ---------------------------------------------------------------------------
 
 // detectDuplication 用行级滚动哈希找出重复的代码块
-//
-// 这是经典的「对归一化后的行做 Rabin-Karp」，把空白和注释归一化掉，对每个 N 行
-// 的窗口取哈希，再把哈希相同的窗口归为一组。复杂度是行数的 O(n)，这才让它能在
-// 一次扫描里跑完整个仓库
 func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []DuplicateBlock, int, []Issue) {
 	const window = 12
+	idx := indexDuplicationWindows(actx, window)
+	windows, duplicatedLines := collectDuplicateWindows(idx.occurrences, window)
+	blocks := mergeDuplicateBlocks(windows, idx, window)
 
-	// 哈希到出现位置（文件加起始行）的映射
-	occurrences := map[string][]blockOccurrence{}
-	normalizedByFile := map[string][]string{}
-	// rawByFile 保留未归一化的原始行，只用于生成展示用的代码片段。
-	// 归一化会去掉缩进、空行和注释，下标与原始行并不对应，所以片段必须另取
-	rawByFile := map[string][]string{}
-	// normToRaw 记录每行归一化结果在原始文件中的行号
-	normToRaw := map[string][]int{}
+	sort.Slice(blocks, func(i, j int) bool {
+		if len(blocks[i].Files) != len(blocks[j].Files) {
+			return len(blocks[i].Files) > len(blocks[j].Files)
+		}
+		return blocks[i].Lines > blocks[j].Lines
+	})
+	dupTotal := len(blocks)
+	if dupTotal > 20 {
+		blocks = blocks[:20]
+	}
 
+	percent := computeDuplicationPercent(idx.normalizedByFile, duplicatedLines)
+	return percent, blocks, dupTotal, a.duplicationIssues(percent)
+}
+
+type dupIndex struct {
+	occurrences      map[string][]blockOccurrence
+	normalizedByFile map[string][]string
+	rawByFile        map[string][]string
+	normToRaw        map[string][]int
+}
+
+type dupWindow struct {
+	occ []blockOccurrence
+	key string
+}
+
+func indexDuplicationWindows(actx *Context, window int) dupIndex {
+	idx := dupIndex{
+		occurrences:      map[string][]blockOccurrence{},
+		normalizedByFile: map[string][]string{},
+		rawByFile:        map[string][]string{},
+		normToRaw:        map[string][]int{},
+	}
 	syntax := metricsSyntaxFor(actx.ProjectLanguage)
 	for _, fi := range metricsFiles(actx) {
 		if syntax.isTestFile(fi.Rel) || (actx.IgnoreTests && IsTestPath(actx.ProjectLanguage, fi.Rel)) {
@@ -514,21 +532,19 @@ func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []Duplicate
 		if err != nil {
 			continue
 		}
-		rawLines := splitLines(string(raw))
-		rawByFile[fi.Rel] = rawLines
+		idx.rawByFile[fi.Rel] = splitLines(string(raw))
 		norm, indexes := normalizeForDuplication(string(raw))
-		normalizedByFile[fi.Rel] = norm
-		normToRaw[fi.Rel] = indexes
-		if len(norm) < window {
-			continue
-		}
+		idx.normalizedByFile[fi.Rel] = norm
+		idx.normToRaw[fi.Rel] = indexes
 		for i := 0; i+window <= len(norm); i++ {
 			h := hashLines(norm[i : i+window])
-			occurrences[h] = append(occurrences[h], blockOccurrence{file: fi.Rel, line: i + 1})
+			idx.occurrences[h] = append(idx.occurrences[h], blockOccurrence{file: fi.Rel, line: i + 1})
 		}
 	}
+	return idx
+}
 
-	// 收集出现在多处以上的哈希
+func collectDuplicateWindows(occurrences map[string][]blockOccurrence, window int) ([]dupWindow, map[string]map[int]bool) {
 	var duplicateHashes []string
 	for h, occ := range occurrences {
 		if len(occ) > 1 {
@@ -537,127 +553,105 @@ func (a *MetricsAnalyzer) detectDuplication(actx *Context) (float64, []Duplicate
 	}
 	slices.Sort(duplicateHashes)
 
-	// 把相邻的重复窗口合并成最大块并去掉重叠
-	//
-	// 判断「同一个重复」的依据是所有出现位置同时下移一行，同一段代码的相邻窗口
-	// 在每个文件里都只差 1 行，不相关的重复不会整体平移。
-	// 只看文件列表会把同一个文件里不相邻的两段重复错并成一条
 	seen := map[string]bool{}
 	duplicatedLines := map[string]map[int]bool{}
-
-	// 先把所有窗口按首个出现位置排好序，再顺序合并。
-	// 哈希顺序是随机的，相邻两行的窗口不排在一起就认不出是同一段代码
-	type dupWindow struct {
-		occ []blockOccurrence
-		key string
-	}
 	var windows []dupWindow
 	for _, h := range duplicateHashes {
 		occ := occurrences[h]
-		for _, o := range occ {
-			mark := fmt.Sprintf("%s:%d", o.file, o.line)
-			if seen[mark] {
-				continue
-			}
-			seen[mark] = true
-			if duplicatedLines[o.file] == nil {
-				duplicatedLines[o.file] = map[int]bool{}
-			}
-			for i := range window {
-				duplicatedLines[o.file][o.line+i] = true
-			}
-		}
+		markDuplicatedLines(occ, window, seen, duplicatedLines)
 		windows = append(windows, dupWindow{occ: occ, key: fmt.Sprintf("%s:%d", occ[0].file, occ[0].line)})
 	}
 	slices.SortFunc(windows, func(a, b dupWindow) int { return strings.Compare(a.key, b.key) })
+	return windows, duplicatedLines
+}
 
+func markDuplicatedLines(occ []blockOccurrence, window int, seen map[string]bool, duplicatedLines map[string]map[int]bool) {
+	for _, o := range occ {
+		mark := fmt.Sprintf("%s:%d", o.file, o.line)
+		if seen[mark] {
+			continue
+		}
+		seen[mark] = true
+		if duplicatedLines[o.file] == nil {
+			duplicatedLines[o.file] = map[int]bool{}
+		}
+		for i := range window {
+			duplicatedLines[o.file][o.line+i] = true
+		}
+	}
+}
+
+func mergeDuplicateBlocks(windows []dupWindow, idx dupIndex, window int) []DuplicateBlock {
 	var blocks []DuplicateBlock
 	for _, w := range windows {
-		occ := w.occ
-		files := map[string]bool{}
-		for _, o := range occ {
-			files[o.file] = true
-		}
-		if len(files) < 2 && len(occ) < 2 {
+		fileList := uniqueOccurrenceFiles(w.occ)
+		if len(fileList) < 2 && len(w.occ) < 2 {
 			continue
 		}
-		fileList := make([]string, 0, len(files))
-		for f := range files {
-			fileList = append(fileList, f)
-		}
-		slices.Sort(fileList)
-
-		// 这个窗口若是某个已有块向后延伸的一行，并入并拉长，否则另起一块
-		extended := false
-		for i := range blocks {
-			b := &blocks[i]
-			if slices.Equal(b.Files, fileList) && shiftsByOne(b.starts, occ) {
-				b.Lines++
-				b.starts = occ
-				extended = true
-				break
-			}
-		}
-		if extended {
+		if extendExistingBlock(blocks, fileList, w.occ) {
 			continue
 		}
-
 		snippet := ""
-		if lines := normalizedByFile[occ[0].file]; occ[0].line-1 < len(lines) {
-			end := min(occ[0].line-1+window, len(lines))
-			snippet = snippetFromRaw(rawByFile[occ[0].file], normToRaw[occ[0].file], occ[0].line-1, end)
+		if lines := idx.normalizedByFile[w.occ[0].file]; w.occ[0].line-1 < len(lines) {
+			end := min(w.occ[0].line-1+window, len(lines))
+			snippet = snippetFromRaw(idx.rawByFile[w.occ[0].file], idx.normToRaw[w.occ[0].file], w.occ[0].line-1, end)
 		}
-
-		blocks = append(blocks, DuplicateBlock{
-			Lines:   window,
-			Files:   fileList,
-			Snippet: snippet,
-			starts:  occ,
-		})
+		blocks = append(blocks, DuplicateBlock{Lines: window, Files: fileList, Snippet: snippet, starts: w.occ})
 	}
+	return blocks
+}
 
-	// 先按涉及范围再按大小排序，影响最大的重复块排在前面
-	sort.Slice(blocks, func(i, j int) bool {
-		if len(blocks[i].Files) != len(blocks[j].Files) {
-			return len(blocks[i].Files) > len(blocks[j].Files)
+func uniqueOccurrenceFiles(occ []blockOccurrence) []string {
+	files := map[string]bool{}
+	for _, o := range occ {
+		files[o.file] = true
+	}
+	fileList := make([]string, 0, len(files))
+	for f := range files {
+		fileList = append(fileList, f)
+	}
+	slices.Sort(fileList)
+	return fileList
+}
+
+func extendExistingBlock(blocks []DuplicateBlock, fileList []string, occ []blockOccurrence) bool {
+	for i := range blocks {
+		if slices.Equal(blocks[i].Files, fileList) && shiftsByOne(blocks[i].starts, occ) {
+			blocks[i].Lines++
+			blocks[i].starts = occ
+			return true
 		}
-		return blocks[i].Lines > blocks[j].Lines
-	})
-	// 截断前记下总数，界面据此说明还有多少没显示
-	dupTotal := len(blocks)
-	if dupTotal > 20 {
-		blocks = blocks[:20]
 	}
+	return false
+}
 
-	// 在非测试代码行上计算重复率
+func computeDuplicationPercent(normalizedByFile map[string][]string, duplicatedLines map[string]map[int]bool) float64 {
 	totalLines, dupLines := 0, 0
 	for file, lines := range normalizedByFile {
 		totalLines += len(lines)
 		dupLines += len(duplicatedLines[file])
 	}
-	var percent float64
-	if totalLines > 0 {
-		percent = float64(dupLines) / float64(totalLines) * 100
+	if totalLines == 0 {
+		return 0
 	}
+	return float64(dupLines) / float64(totalLines) * 100
+}
 
-	var issues []Issue
-	if percent > 10 {
-		severity := SeverityInfo
-		if percent > 30 {
-			severity = SeverityWarning
-		}
-		issues = append(issues, Issue{
-			Analyzer: a.Name(),
-			Rule:     "high-duplication",
-			Severity: severity,
-			Message:  fmt.Sprintf("%.1f%% of non-test lines are duplicated", percent),
-			Advice:   "Extract the repeated blocks into shared helpers. Duplicated logic drifts: a fix applied to one copy usually misses the others.",
-			File:     "",
-			Line:     0,
-			Column:   0,
-		})
+func (a *MetricsAnalyzer) duplicationIssues(percent float64) []Issue {
+	if percent <= 10 {
+		return nil
 	}
-	return percent, blocks, dupTotal, issues
+	severity := SeverityInfo
+	if percent > 30 {
+		severity = SeverityWarning
+	}
+	return []Issue{{
+		Analyzer: a.Name(),
+		Rule:     "high-duplication",
+		Severity: severity,
+		Message:  fmt.Sprintf("%.1f%% of non-test lines are duplicated", percent),
+		Advice:   "Extract the repeated blocks into shared helpers. Duplicated logic drifts: a fix applied to one copy usually misses the others.",
+	}}
 }
 
 type blockOccurrence struct {

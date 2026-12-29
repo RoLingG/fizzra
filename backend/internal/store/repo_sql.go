@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -201,7 +202,8 @@ func (r *analysisRepo) ListRecent(limit int) ([]model.Analysis, error) {
 
 func (r *analysisRepo) LatestForProject(projectID string) (*model.Analysis, error) {
 	var a model.Analysis
-	err := r.db.Where("project_id = ? AND status = ?", projectID, model.StatusSuccess).
+	err := r.db.Where("project_id = ? AND status = ? AND (scope = '' OR scope = ?)",
+		projectID, model.StatusSuccess, model.ScopeFull).
 		Order("created_at DESC").First(&a).Error
 	if err != nil {
 		return nil, translateError(err)
@@ -235,7 +237,8 @@ func (r *analysisRepo) LastFailedForProject(projectID string) (*model.Analysis, 
 
 func (r *analysisRepo) Trend(projectID string, limit int) ([]model.Analysis, error) {
 	var out []model.Analysis
-	err := r.db.Where("project_id = ? AND status = ?", projectID, model.StatusSuccess).
+	err := r.db.Where("project_id = ? AND status = ? AND (scope = '' OR scope = ?)",
+		projectID, model.StatusSuccess, model.ScopeFull).
 		Order("created_at DESC").Limit(limit).Find(&out).Error
 	if err != nil {
 		return nil, translateError(err)
@@ -249,7 +252,7 @@ func (r *analysisRepo) DeleteByProject(projectID string) error {
 	return translateError(r.db.Delete(&model.Analysis{}, "project_id = ?", projectID).Error)
 }
 
-// Stats 汇总成功的分析记录
+// Stats 汇总成功的全量分析记录（排除可选增量扫描，避免局部文件得分扭曲项目均值）
 func (r *analysisRepo) Stats(projectID string) (AnalysisStats, error) {
 	var agg AnalysisStats
 
@@ -261,7 +264,7 @@ func (r *analysisRepo) Stats(projectID string) (AnalysisStats, error) {
 			coalesce(sum(CASE WHEN gate_status = ? THEN 1 ELSE 0 END), 0) AS passed_runs,
 			coalesce(sum(CASE WHEN gate_status = ? THEN 1 ELSE 0 END), 0) AS failed_runs`,
 			model.GatePassed, model.GateFailed).
-		Where("status = ?", model.StatusSuccess)
+		Where("status = ? AND (scope = '' OR scope = ?)", model.StatusSuccess, model.ScopeFull)
 	if projectID != "" {
 		q = q.Where("project_id = ?", projectID)
 	}
@@ -375,7 +378,7 @@ func (r *issueRepo) CountBySeverity(analysisID string) (map[model.Severity]int, 
 	var rows []row
 	err := r.db.Model(&model.Issue{}).
 		Select("severity, count(*) as count").
-		Where("analysis = ?", analysisID).
+		Where("analysis = ? AND status = ?", analysisID, model.IssueStatusOpen).
 		Group("severity").Scan(&rows).Error
 	if err != nil {
 		return nil, translateError(err)
@@ -395,7 +398,7 @@ func (r *issueRepo) CountByAnalyzer(analysisID string) (map[string]int, error) {
 	var rows []row
 	err := r.db.Model(&model.Issue{}).
 		Select("analyzer, count(*) as count").
-		Where("analysis = ?", analysisID).
+		Where("analysis = ? AND status = ?", analysisID, model.IssueStatusOpen).
 		Group("analyzer").Scan(&rows).Error
 	if err != nil {
 		return nil, translateError(err)
@@ -411,7 +414,7 @@ func (r *issueRepo) CountByRule(analysisID string, limit int) ([]RuleStat, error
 	var out []RuleStat
 	q := r.db.Model(&model.Issue{}).
 		Select("rule, analyzer, severity, count(*) as count").
-		Where("analysis = ?", analysisID).
+		Where("analysis = ? AND status = ?", analysisID, model.IssueStatusOpen).
 		Group("rule, analyzer, severity").
 		Order("count DESC")
 	if limit > 0 {
@@ -467,6 +470,45 @@ func (r *issueRepo) FingerprintsByProject(projectID string, limit int) (map[stri
 	out := make(map[string]struct{}, len(fps))
 	for _, f := range fps {
 		out[f] = struct{}{}
+	}
+	return out, nil
+}
+
+// LatestTriagedByProject 返回本项目每个指纹最近一次生效的抑制分诊决定
+//
+// 仅扫描发生过人工分诊（triaged_at 非空或历史存量非 open）的记录，按最近分诊时间倒序取首条；
+// 若最新一条已被重新打开（status = open），说明用户撤销了抑制，复扫不再继承旧的忽略状态
+func (r *issueRepo) LatestTriagedByProject(projectID string) (map[string]TriagedState, error) {
+	type row struct {
+		Fingerprint string
+		Status      string
+		TriageNote  string
+		TriagedAt   *time.Time
+	}
+	var rows []row
+	err := r.db.Model(&model.Issue{}).
+		Select("fingerprint, status, triage_note, triaged_at").
+		Where("project = ? AND fingerprint != '' AND (triaged_at IS NOT NULL OR status != ?)", projectID, model.IssueStatusOpen).
+		Order("COALESCE(triaged_at, created_at) DESC, created_at DESC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, translateError(err)
+	}
+
+	out := make(map[string]TriagedState)
+	seen := make(map[string]struct{}, len(rows))
+	for _, item := range rows {
+		if _, ok := seen[item.Fingerprint]; ok {
+			continue
+		}
+		seen[item.Fingerprint] = struct{}{}
+		if item.Status == model.IssueStatusIgnored || item.Status == model.IssueStatusFalsePositive {
+			out[item.Fingerprint] = TriagedState{
+				Status:    item.Status,
+				Note:      item.TriageNote,
+				TriagedAt: item.TriagedAt,
+			}
+		}
 	}
 	return out, nil
 }

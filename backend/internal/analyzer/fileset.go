@@ -106,10 +106,19 @@ func NewSubFileSet(repoRoot, modRel string, extraIgnores []string, excludeSubdir
 		return nil, err
 	}
 
+	set := newInitializedFileSet(absRepo, absRoot, normMod, extraIgnores, excludeSubdirs)
+	if err := set.walk(absRoot); err != nil {
+		return nil, err
+	}
+
+	sort.Slice(set.files, func(i, j int) bool { return set.files[i].Rel < set.files[j].Rel })
+	return set, nil
+}
+
+func newInitializedFileSet(absRepo, absRoot, normMod string, extraIgnores, excludeSubdirs []string) *FileSet {
 	var custom []ignoreRule
 	for _, raw := range extraIgnores {
-		normalized := strings.ReplaceAll(raw, "\\", "/")
-		if r, ok := parseIgnoreRule(normalized, ""); ok {
+		if r, ok := parseIgnoreRule(strings.ReplaceAll(raw, "\\", "/"), ""); ok {
 			custom = append(custom, r)
 		}
 	}
@@ -133,10 +142,12 @@ func NewSubFileSet(repoRoot, modRel string, extraIgnores []string, excludeSubdir
 		set.parentIgnores = readAncestorGitignores(absRepo, normMod)
 		set.parentCustomIgnores = custom
 	}
+	return set
+}
 
-	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
+func (f *FileSet) walk(absRoot string) error {
+	return filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			// 某个分支上的权限问题不能让整个扫描中断
 			if d != nil && d.IsDir() {
 				return fs.SkipDir
 			}
@@ -153,41 +164,26 @@ func NewSubFileSet(repoRoot, modRel string, extraIgnores []string, excludeSubdir
 		}
 
 		if d.IsDir() {
-			if set.isExcludedSubdir(rel) || shouldSkipDir(d.Name(), rel) || set.matchesIgnoreRules(rel, true) {
+			if f.isExcludedSubdir(rel) || shouldSkipDir(d.Name(), rel) || f.matchesIgnoreRules(rel, true) {
 				return fs.SkipDir
 			}
-			// 进入未跳过的子目录时，顺带加载其局部 .gitignore（例如前端子模块）
 			if nested := readGitignore(path, rel); len(nested) > 0 {
-				set.ignores = append(set.ignores, nested...)
+				f.ignores = append(f.ignores, nested...)
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if !d.Type().IsRegular() || f.matchesIgnoreRules(rel, false) {
 			return nil
 		}
-		if set.matchesIgnoreRules(rel, false) {
-			return nil
-		}
-
 		info, infoErr := d.Info()
 		if infoErr != nil {
 			return nil
 		}
-
-		set.files = append(set.files, FileInfo{
-			Abs:  path,
-			Rel:  rel,
-			Ext:  strings.ToLower(filepath.Ext(path)),
-			Size: info.Size(),
+		f.files = append(f.files, FileInfo{
+			Abs: path, Rel: rel, Ext: strings.ToLower(filepath.Ext(path)), Size: info.Size(),
 		})
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	sort.Slice(set.files, func(i, j int) bool { return set.files[i].Rel < set.files[j].Rel })
-	return set, nil
 }
 
 // readAncestorGitignores 按从外到内的顺序加载仓库根到子模块父目录之间的所有 .gitignore

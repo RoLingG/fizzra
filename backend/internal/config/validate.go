@@ -206,94 +206,86 @@ func parseYAMLNode(raw []byte) (*yaml.Node, error) {
 
 // validateNode 检查已归一化的节点树，返回全部问题
 func validateNode(doc *yaml.Node) []error {
-	known := topLevelKeys()
+	v := &nodeValidator{
+		known:          topLevelKeys(),
+		ruleFieldNames: buildRuleFieldNames(),
+		visited:        map[*yaml.Node]bool{},
+	}
+	v.walk(doc, "")
+	return v.problems
+}
 
-	// 规则条目的表结构，从结构体推导，因此不会脱节
+func buildRuleFieldNames() map[string]bool {
 	ruleKeys := keySet{}
 	addStruct(ruleKeys, "", &RuleConfig{})
-	// 去掉 addStruct 没有被传入的结构体名前缀，这里的键是裸名
-	ruleFieldNames := map[string]bool{}
+	names := map[string]bool{"severity": true, "patterns": true}
 	for k := range ruleKeys {
 		if !strings.Contains(k, ".") {
-			ruleFieldNames[k] = true
+			names[k] = true
 		}
 	}
-	// 记下别名，因为归一化已经把它们改写过了
-	ruleFieldNames["severity"] = true
-	ruleFieldNames["patterns"] = true
+	return names
+}
 
-	var problems []error
+type nodeValidator struct {
+	known          keySet
+	ruleFieldNames map[string]bool
+	visited        map[*yaml.Node]bool
+	problems       []error
+}
 
+func (v *nodeValidator) walk(node *yaml.Node, prefix string) {
 	const ruleSection = "rules[]"
-	visited := map[*yaml.Node]bool{}
-
-	var walk func(node *yaml.Node, prefix string)
-	walk = func(node *yaml.Node, prefix string) {
-		switch node.Kind {
-		case yaml.DocumentNode:
-			for _, child := range node.Content {
-				walk(child, prefix)
-			}
-
-		case yaml.SequenceNode:
-			childPrefix := prefix
-			if prefix == "rules" {
-				childPrefix = ruleSection
-			}
-			for _, child := range node.Content {
-				walk(child, childPrefix)
-			}
-
-		case yaml.MappingNode:
-			for i := 0; i+1 < len(node.Content); i += 2 {
-				keyNode, valNode := node.Content[i], node.Content[i+1]
-
-				if prefix == ruleSection {
-					if !ruleFieldNames[keyNode.Value] {
-						problems = append(problems, ruleKeyError(keyNode, ruleFieldNames))
-					}
-					continue
-				}
-
-				// analyzerOptions 唯一的开放式段落
-				// 键是分析器名，值是该分析器声明的那些键，两者都无法表达成结构体标签。
-				// map 类型给不了表结构遍历器任何可推导的东西，于是它一个键都不接受，
-				// 把每条记录都当成未知拒绝掉，连随发布提供的 ruff 与 cargo-audit 选项也不例外
-				if prefix == analyzerOptionsPath {
-					problems = append(problems, analyzerOptionProblems(keyNode, valNode)...)
-					continue
-				}
-
-				path := keyNode.Value
-				if prefix != "" {
-					path = prefix + "." + keyNode.Value
-				}
-				if !known[path] {
-					problems = append(problems, unknownKeyError(keyNode, path, known))
-					continue
-				}
-				// 有子键说明这里该是一个配置段。null 是合法的空段，其余标量说明整段被压成了一行
-				if valNode.Kind != yaml.MappingNode && valNode.Tag != "!!null" && hasChildKeys(path, known) {
-					problems = append(problems, fmt.Errorf(
-						"line %d: %s expects a mapping of settings, got %q",
-						valNode.Line, path, valNode.Value))
-					continue
-				}
-				walk(valNode, path)
-			}
-
-		case yaml.AliasNode:
-			// 展开别名让 `server: *x` 里的问题也能被发现。同一节点只走一次，
-			// 否则被多处引用时同样的错误会重复报
-			if node.Alias != nil && !visited[node.Alias] {
-				visited[node.Alias] = true
-				walk(node.Alias, prefix)
-			}
+	switch node.Kind {
+	case yaml.DocumentNode:
+		for _, child := range node.Content {
+			v.walk(child, prefix)
+		}
+	case yaml.SequenceNode:
+		childPrefix := prefix
+		if prefix == "rules" {
+			childPrefix = ruleSection
+		}
+		for _, child := range node.Content {
+			v.walk(child, childPrefix)
+		}
+	case yaml.MappingNode:
+		v.walkMapping(node, prefix, ruleSection)
+	case yaml.AliasNode:
+		if node.Alias != nil && !v.visited[node.Alias] {
+			v.visited[node.Alias] = true
+			v.walk(node.Alias, prefix)
 		}
 	}
-	walk(doc, "")
+}
 
-	return problems
+func (v *nodeValidator) walkMapping(node *yaml.Node, prefix, ruleSection string) {
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		keyNode, valNode := node.Content[i], node.Content[i+1]
+		if prefix == ruleSection {
+			if !v.ruleFieldNames[keyNode.Value] {
+				v.problems = append(v.problems, ruleKeyError(keyNode, v.ruleFieldNames))
+			}
+			continue
+		}
+		if prefix == analyzerOptionsPath {
+			v.problems = append(v.problems, analyzerOptionProblems(keyNode, valNode)...)
+			continue
+		}
+
+		path := joinConfigPath(prefix, keyNode.Value)
+		if !v.known[path] {
+			v.problems = append(v.problems, unknownKeyError(keyNode, path, v.known))
+			continue
+		}
+		if valNode.Kind != yaml.MappingNode && valNode.Tag != "!!null" && hasChildKeys(path, v.known) {
+			v.problems = append(v.problems, fmt.Errorf(
+				"line %d: %s expects a mapping of settings, got %q",
+				valNode.Line, path, valNode.Value))
+			continue
+		}
+		v.walk(valNode, path)
+	}
 }
 
 // hasChildKeys 报告某个路径是否是配置段（它下面还有已知子键）

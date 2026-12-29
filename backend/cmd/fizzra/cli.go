@@ -43,6 +43,10 @@ type cliOptions struct {
 	// 在没有外网出口的机器上设置，两个漏洞扫描器会克隆通告库，
 	// 而在被阻断的网络上这个克隆不会快速失败，会一直卡到 socket 超时
 	Offline bool
+	// ChangedOnly 开启可选 Git 变更增量扫描（默认 false，全量扫描始终是默认口径）
+	ChangedOnly bool
+	// BaseRef 增量扫描对比的 Git 基线引用（设置后自动启用 ChangedOnly）
+	BaseRef string
 }
 
 // parseCommonFlags 解析 scan 系列共用的参数
@@ -50,7 +54,6 @@ type cliOptions struct {
 // 这是 flag.Parse 表达不了的
 func parseCommonFlags(args []string) (cliOptions, error) {
 	opts := cliOptions{Format: "text", Timeout: 15 * time.Minute}
-
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		next := func() (string, error) {
@@ -60,82 +63,86 @@ func parseCommonFlags(args []string) (cliOptions, error) {
 			i++
 			return args[i], nil
 		}
-
-		switch {
-		case arg == "--project" || arg == "-p":
-			v, err := next()
-			if err != nil {
-				return opts, err
-			}
-			opts.Project = v
-		case arg == "--format" || arg == "-f":
-			v, err := next()
-			if err != nil {
-				return opts, err
-			}
-			opts.Format = strings.ToLower(v)
-		case arg == "--output" || arg == "-o":
-			v, err := next()
-			if err != nil {
-				return opts, err
-			}
-			opts.Output = v
-		case arg == "--lang":
-			v, err := next()
-			if err != nil {
-				return opts, err
-			}
-			opts.Lang = strings.ToLower(v)
-		case arg == "--analyzers":
-			v, err := next()
-			if err != nil {
-				return opts, err
-			}
-			opts.Analyzers = splitCSV(v)
-		case arg == "--min-score":
-			v, err := next()
-			if err != nil {
-				return opts, err
-			}
-			if _, err := fmt.Sscanf(v, "%f", &opts.MinScore); err != nil {
-				return opts, fmt.Errorf("invalid --min-score %q", v)
-			}
-			opts.hasMinScore = true
-		case arg == "--fail-on":
-			v, err := next()
-			if err != nil {
-				return opts, err
-			}
-			opts.FailOn = splitCSV(v)
-		case arg == "--timeout":
-			v, err := next()
-			if err != nil {
-				return opts, err
-			}
-			d, err := time.ParseDuration(v)
-			if err != nil {
-				return opts, fmt.Errorf("invalid --timeout %q: use forms like 5m or 90s", v)
-			}
-			opts.Timeout = d
-		case arg == "--quiet" || arg == "-q":
-			opts.Quiet = true
-		case arg == "--offline":
-			opts.Offline = true
-		case arg == "--help" || arg == "-h":
-			return opts, errHelp
-		case strings.HasPrefix(arg, "-"):
+		if handled, err := parseCommonBoolOrValueFlag(&opts, arg, next); err != nil {
+			return opts, err
+		} else if handled {
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
 			if _, ok := lookupFlagSpec(arg); ok {
 				return opts, fmt.Errorf("%s is a global flag and must come before the subcommand, e.g. fizzra %s", arg, arg)
 			}
 			return opts, fmt.Errorf("unknown flag %s", arg)
-		default:
-			if opts.Target != "" {
-				return opts, fmt.Errorf("unexpected extra argument %q", arg)
-			}
-			opts.Target = arg
 		}
+		if opts.Target != "" {
+			return opts, fmt.Errorf("unexpected extra argument %q", arg)
+		}
+		opts.Target = arg
 	}
 	return opts, nil
+}
+
+func parseCommonBoolOrValueFlag(opts *cliOptions, arg string, next func() (string, error)) (bool, error) {
+	switch arg {
+	case "--quiet", "-q":
+		opts.Quiet = true
+		return true, nil
+	case "--offline":
+		opts.Offline = true
+		return true, nil
+	case "--changed":
+		opts.ChangedOnly = true
+		return true, nil
+	case "--help", "-h":
+		return true, errHelp
+	}
+	return parseCommonValueFlag(opts, arg, next)
+}
+
+func parseCommonValueFlag(opts *cliOptions, arg string, next func() (string, error)) (bool, error) {
+	switch arg {
+	case "--project", "-p", "--format", "-f", "--output", "-o", "--lang",
+		"--analyzers", "--min-score", "--fail-on", "--timeout", "--base":
+	default:
+		return false, nil
+	}
+	v, err := next()
+	if err != nil {
+		return true, err
+	}
+	return true, applyCommonFlagValue(opts, arg, v)
+}
+
+func applyCommonFlagValue(opts *cliOptions, arg, v string) error {
+	switch arg {
+	case "--project", "-p":
+		opts.Project = v
+	case "--format", "-f":
+		opts.Format = strings.ToLower(v)
+	case "--output", "-o":
+		opts.Output = v
+	case "--lang":
+		opts.Lang = strings.ToLower(v)
+	case "--analyzers":
+		opts.Analyzers = splitCSV(v)
+	case "--min-score":
+		if _, err := fmt.Sscanf(v, "%f", &opts.MinScore); err != nil {
+			return fmt.Errorf("invalid --min-score %q", v)
+		}
+		opts.hasMinScore = true
+	case "--fail-on":
+		opts.FailOn = splitCSV(v)
+	case "--timeout":
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("invalid --timeout %q: use forms like 5m or 90s", v)
+		}
+		opts.Timeout = d
+	case "--base":
+		opts.BaseRef = strings.TrimSpace(v)
+		opts.ChangedOnly = true
+	}
+	return nil
 }
 
 var errHelp = errors.New("help requested")
@@ -273,12 +280,19 @@ func runScan(ctx context.Context, app *App, opts cliOptions) (*model.Project, *m
 		app.Cfg.SetOffline(true)
 	}
 
+	scope := model.ScopeFull
+	if opts.ChangedOnly || opts.BaseRef != "" {
+		scope = model.ScopeChanged
+	}
+
 	analysis := &model.Analysis{
 		ID:        model.NewID("ana"),
 		ProjectID: project.ID,
 		Status:    model.StatusPending,
 		Trigger:   triggerFor(),
 		Branch:    project.Branch,
+		Scope:     scope,
+		BaseRef:   opts.BaseRef,
 		Path:      project.LocalPath,
 		Analyzers: opts.Analyzers,
 		StartedAt: time.Now(),
@@ -425,6 +439,8 @@ Scans a project and prints a summary. Exits 0 regardless of findings; use
 Flags:
   --project <name|id>   Target a registered project
   --analyzers <list>    Comma separated analyzer names
+  --changed             Optional: scan only Git changed/untracked files
+  --base <ref>          Optional: scan files changed since Git ref (e.g. origin/main)
   --format <fmt>        text (default), json, html, sarif
   --output <file>       Write to a file instead of stdout
   --timeout <dur>       Overall budget, e.g. 10m (default 15m)
@@ -449,43 +465,55 @@ func printScanSummary(project *model.Project, analysis *model.Analysis, issues [
 func printScanSummaryTo(w io.Writer, project *model.Project, analysis *model.Analysis, issues []model.Issue, quiet bool) {
 	if !quiet {
 		fmt.Fprintf(w, "\n  %s\n", project.Name)
-		// 横线按显示宽度而不是字节数：中文项目名按字节算会被放大三倍
 		fmt.Fprintf(w, "  %s\n\n", strings.Repeat("─", utf8.RuneCountInString(project.Name)+2))
 	}
 
-	// 不完整的扫描在数字之前告知，而不是之后
-	//
-	// 这里防的失败模式是，一次大多数分析器都死掉的运行会比健康的运行报出更高的
-	// 分数（发现的少），而且门禁通过。一个看到「94.4 / A / 通过」就停下的读者已经被
-	// 主动误导了，所以警告必须排在前面
-	//
-	// 「失败」和「跳过」是两件不同的事，措辞也不同。失败的分析器坏了，跳过的分析器
-	// 正确地拒绝了，多数是因为工具没装。对着一个缺失的 linter 说「失败」，会把读者
-	// 引去找一场根本没发生的崩溃
-	//
-	// 两者可以同时存在：一部分分析器崩了、另一部分跳过了。它们来自不同的切片，
-	// 所以分开遍历，不能把跳过嵌在「有失败」的条件里
 	if analysis.Incomplete {
-		if len(analysis.FailedAnalyzers) > 0 {
-			fmt.Fprintf(w, "  !! INCOMPLETE — %d analyzer(s) failed: %s\n",
-				len(analysis.FailedAnalyzers), strings.Join(analysis.FailedAnalyzers, ", "))
-			printReasons(w, analysis.FailedAnalyzers, analysis.FailureReasons)
-		}
-		if len(analysis.SkippedAnalyzers) > 0 {
-			fmt.Fprintf(w, "  !! INCOMPLETE — %d analyzer(s) skipped: %s\n",
-				len(analysis.SkippedAnalyzers), strings.Join(analysis.SkippedAnalyzers, ", "))
-			printReasons(w, analysis.SkippedAnalyzers, analysis.SkipReasons)
-		}
-		fmt.Fprintf(w, "     The score below is computed from partial results and understates\n")
-		fmt.Fprintf(w, "     the real issue count. Fix the failure and re-run before trusting it.\n\n")
+		printIncompleteBanner(w, analysis)
 	}
+	printScanStats(w, project, analysis)
 
+	if quiet || len(issues) == 0 {
+		if len(issues) == 0 {
+			fmt.Fprintf(w, "\n  No issues found.\n\n")
+		} else {
+			fmt.Fprintln(w)
+		}
+		return
+	}
+	printGroupedIssues(w, issues)
+	fmt.Fprintln(w)
+}
+
+func printIncompleteBanner(w io.Writer, analysis *model.Analysis) {
+	if len(analysis.FailedAnalyzers) > 0 {
+		fmt.Fprintf(w, "  !! INCOMPLETE — %d analyzer(s) failed: %s\n",
+			len(analysis.FailedAnalyzers), strings.Join(analysis.FailedAnalyzers, ", "))
+		printReasons(w, analysis.FailedAnalyzers, analysis.FailureReasons)
+	}
+	if len(analysis.SkippedAnalyzers) > 0 {
+		fmt.Fprintf(w, "  !! INCOMPLETE — %d analyzer(s) skipped: %s\n",
+			len(analysis.SkippedAnalyzers), strings.Join(analysis.SkippedAnalyzers, ", "))
+		printReasons(w, analysis.SkippedAnalyzers, analysis.SkipReasons)
+	}
+	fmt.Fprintf(w, "     The score below is computed from partial results and understates\n")
+	fmt.Fprintf(w, "     the real issue count. Fix the failure and re-run before trusting it.\n\n")
+}
+
+func printScanStats(w io.Writer, project *model.Project, analysis *model.Analysis) {
 	if modSummary := formatProjectModules(project.Modules); modSummary != "" {
 		fmt.Fprintf(w, "  Modules        %s\n", modSummary)
 	}
+	if analysis.Scope == model.ScopeChanged {
+		refSuffix := ""
+		if analysis.BaseRef != "" {
+			refSuffix = " vs " + analysis.BaseRef
+		}
+		fmt.Fprintf(w, "  Scope          changed (%d file(s)%s — optional; run full scan before merge)\n",
+			len(analysis.ChangedFiles), refSuffix)
+	}
 
 	score := analysis.Score
-
 	fmt.Fprintf(w, "  Score          %.1f/100  (%s)\n", score, quality.Grade(score))
 	fmt.Fprintf(w, "  Gate           %s\n", analysis.GateStatus)
 	if analysis.GateReason != "" && analysis.GateStatus == model.GateFailed {
@@ -498,8 +526,6 @@ func printScanSummaryTo(w io.Writer, project *model.Project, analysis *model.Ana
 	m := analysis.Metrics
 	if m.Files > 0 {
 		fmt.Fprintf(w, "  Code           %d files · %d lines (%d code)\n", m.Files, m.Lines, m.CodeLines)
-		// 复杂度来自 AST 遍历，而那只对 Go 存在。对一个从未测量过的项目打印
-		// 「avg 0.0」，读起来像「这段代码完美简单」，恰恰与已知的情况相反
 		if m.Functions > 0 {
 			fmt.Fprintf(w, "  Complexity     avg %.1f · worst %d\n", m.AvgComplexity, m.MaxComplexity)
 		} else {
@@ -511,21 +537,12 @@ func printScanSummaryTo(w io.Writer, project *model.Project, analysis *model.Ana
 		}
 	}
 	fmt.Fprintf(w, "  Duration       %s\n", time.Duration(analysis.DurationMS)*time.Millisecond)
-
 	if analysis.Error != "" {
 		fmt.Fprintf(w, "  Note           %s\n", analysis.Error)
 	}
+}
 
-	if quiet || len(issues) == 0 {
-		if len(issues) == 0 {
-			fmt.Fprintf(w, "\n  No issues found.\n\n")
-		} else {
-			fmt.Fprintln(w)
-		}
-		return
-	}
-
-	// 按文件分组，输出读起来像一条审查意见
+func printGroupedIssues(w io.Writer, issues []model.Issue) {
 	byFile := map[string][]model.Issue{}
 	for _, issue := range issues {
 		key := issue.File
@@ -549,24 +566,25 @@ func printScanSummaryTo(w io.Writer, project *model.Project, analysis *model.Ana
 			break
 		}
 		shown++
-
-		fileIssues := byFile[file]
-		fmt.Fprintf(w, "\n  %s\n", file)
-		const maxPerFile = 8
-		for i, issue := range fileIssues {
-			if i >= maxPerFile {
-				fmt.Fprintf(w, "      … %d more in this file\n", len(fileIssues)-maxPerFile)
-				break
-			}
-			loc := ""
-			if issue.Line > 0 {
-				loc = fmt.Sprintf(":%d", issue.Line)
-			}
-			fmt.Fprintf(w, "      %-8s %s%s  %s\n", severityTag(issue.Severity), file, loc, truncate(issue.Message, 78))
-			fmt.Fprintf(w, "               %s · %s\n", issue.Analyzer, issue.Rule)
-		}
+		printFileIssueGroup(w, file, byFile[file])
 	}
-	fmt.Fprintln(w)
+}
+
+func printFileIssueGroup(w io.Writer, file string, fileIssues []model.Issue) {
+	fmt.Fprintf(w, "\n  %s\n", file)
+	const maxPerFile = 8
+	for i, issue := range fileIssues {
+		if i >= maxPerFile {
+			fmt.Fprintf(w, "      … %d more in this file\n", len(fileIssues)-maxPerFile)
+			break
+		}
+		loc := ""
+		if issue.Line > 0 {
+			loc = fmt.Sprintf(":%d", issue.Line)
+		}
+		fmt.Fprintf(w, "      %-8s %s%s  %s\n", severityTag(issue.Severity), file, loc, truncate(issue.Message, 78))
+		fmt.Fprintf(w, "               %s · %s\n", issue.Analyzer, issue.Rule)
+	}
 }
 
 // formatProjectModules 格式化多模块或非根目录子模块摘要，单根目录项目返回空字符串保持原输出简洁
@@ -651,22 +669,7 @@ func loadIssues(app *App, analysisID string) ([]model.Issue, error) {
 // ---------------------------------------------------------------------------
 
 func cmdCI(app *App, args []string) int {
-	// 在通用解析器看到之前，先把与门禁相关的参数摘出来
-	var ciArgs []string
-	ci := ciConfig{}
-	for i := range args {
-		switch args[i] {
-		case "--no-gate":
-			ci.SkipGate = true
-		case "--allow-skipped":
-			ci.AllowSkipped = true
-		case "--print-project":
-			ci.PrintProject = true
-		default:
-			ciArgs = append(ciArgs, args[i])
-		}
-	}
-
+	ci, ciArgs := extractCIFlags(args)
 	sess, code, failed := prepareScan(app, ciArgs, ciUsage)
 	if failed {
 		return code
@@ -675,102 +678,28 @@ func cmdCI(app *App, args []string) int {
 
 	opts := sess.opts
 	project, analysis, issues := sess.project, sess.analysis, sess.issues
-
-	// 走 stderr，和报告正文分开，调用方 grep 这一行前缀即可
 	if ci.PrintProject {
 		fmt.Fprintf(os.Stderr, "project: %s\n", project.Name)
 	}
 
-	// 先输出机器可读的产物，这样只看文件的 CI 系统即使下面门禁失败也仍能拿到它
-	target := reportTarget{
-		App:      app,
-		Project:  project,
-		Analysis: analysis,
-		Issues:   issues,
-		Options:  opts,
-	}
-	// 机读报告要写往 stdout 时，人类文案必须改投 stderr，否则 JSON / SARIF / HTML
-	// 文档会被摘要和 fizzra-summary 行撕开。报告写文件或格式为 text 时保持原样
-	summaryW := io.Writer(os.Stdout)
-	if opts.Output == "" && opts.Format != "" && opts.Format != "text" {
-		summaryW = os.Stderr
-	}
-
-	switch opts.Format {
-	case "json":
-		if code := target.json(); code != 0 {
-			return code
-		}
-	case "html":
-		if code := target.html(); code != 0 {
-			return code
-		}
-	case "sarif":
-		if code := target.sarif(); code != 0 {
-			return code
-		}
+	summaryW := ciSummaryWriter(opts)
+	if code := emitCIReport(reportTarget{App: app, Project: project, Analysis: analysis, Issues: issues, Options: opts}); code != 0 {
+		return code
 	}
 
 	printScanSummaryTo(summaryW, project, analysis, issues, opts.Quiet)
-
 	if ci.SkipGate {
 		fmt.Fprintln(summaryW, "  Gate disabled (--no-gate); exiting 0.")
 		return 0
 	}
 
-	// 在存储的门禁之上应用命令行覆盖
-	gateResult := app.evaluateCIGate(ciGateInput{
-		Project:  project,
-		Analysis: analysis,
-		Issues:   issues,
-		Options:  opts,
-	})
-
-	// 不完整的扫描能否决通过，无论重算后的门禁怎么说
-	//
-	// evaluateCIGate 会从持久化的指标重新求值门禁，好让 `--min-score` 和
-	// `--fail-on` 的覆盖生效。这个重算看不到引擎记录的分析器失败，于是一次大多数
-	// 分析器都死掉的运行会在这里得更高的分（发现的少）并以 0 退出。在这一点上
-	// 以引擎的判定为准
-	//
-	// --allow-skipped 只对「因为工具没装而跳过」放行，且只在没有任何分析器真正
-	// 失败时才生效。崩溃和超时属于另一类问题：重跑或修好后结论会变，不能当作
-	// 环境没配好放过
+	gateResult := app.evaluateCIGate(ciGateInput{Project: project, Analysis: analysis, Issues: issues, Options: opts})
 	if analysis.Incomplete && gateResult.Passed {
-		switch {
-		case len(analysis.FailedAnalyzers) > 0:
-			gateResult.Passed = false
-			gateResult.Status = model.GateFailed
-			gateResult.Reason = incompleteReason(analysis)
-		case ci.AllowSkipped && len(analysis.SkippedAnalyzers) > 0 && analysis.AnalyzersCompleted > 0:
-			// 用户显式放宽了「工具没装」这一种缺口。放行但必须说清楚覆盖不完整
-			fmt.Fprintf(summaryW, "  Skipped        %d analyzer(s) had no tool installed and were not run: %s\n",
-				len(analysis.SkippedAnalyzers), strings.Join(analysis.SkippedAnalyzers, ", "))
-			if len(analysis.SkippedTools) > 0 {
-				fmt.Fprintf(summaryW, "                 Missing tools: %s\n", strings.Join(analysis.SkippedTools, ", "))
-			}
-			fmt.Fprintf(summaryW, "                 Allowed by --allow-skipped; the score covers only the analyzers that ran.\n")
-			gateResult.Reason = fmt.Sprintf(
-				"gate passed with %d analyzer(s) skipped for missing tools", len(analysis.SkippedAnalyzers))
-		default:
-			// 没有放宽，或压根没有任何分析器检查过代码：否决
-			gateResult.Passed = false
-			gateResult.Status = model.GateFailed
-			if ci.AllowSkipped && analysis.AnalyzersCompleted == 0 {
-				gateResult.Reason = "no analyzer completed, so nothing was checked and --allow-skipped cannot pass this run"
-			} else {
-				gateResult.Reason = incompleteReason(analysis)
-			}
-		}
+		applyCIIncompletePolicy(summaryW, analysis, ci, &gateResult)
 	}
 
 	fmt.Fprintf(summaryW, "  Result         %s\n", strings.ToUpper(gateResult.Status))
 	fmt.Fprintf(summaryW, "                 %s\n\n", gateResult.Reason)
-
-	// 机器可读的一行，供 CI 封装稳定地取值
-	//
-	// 上面的摘要是给人看的，排版随时可能调整，解析它等于把排版当成接口。
-	// 这一行的字段名和顺序是契约，改动等于破坏调用方
 	fmt.Fprintf(summaryW, "fizzra-summary: project=%s score=%.1f gate=%s reason=%s\n",
 		project.Name, analysis.Score, gateResult.Status, summaryReasonKind(analysis, gateResult))
 
@@ -778,6 +707,70 @@ func cmdCI(app *App, args []string) int {
 		return 0
 	}
 	return 1
+}
+
+func extractCIFlags(args []string) (ciConfig, []string) {
+	var ciArgs []string
+	ci := ciConfig{}
+	for _, a := range args {
+		switch a {
+		case "--no-gate":
+			ci.SkipGate = true
+		case "--allow-skipped":
+			ci.AllowSkipped = true
+		case "--print-project":
+			ci.PrintProject = true
+		default:
+			ciArgs = append(ciArgs, a)
+		}
+	}
+	return ci, ciArgs
+}
+
+func ciSummaryWriter(opts cliOptions) io.Writer {
+	if opts.Output == "" && opts.Format != "" && opts.Format != "text" {
+		return os.Stderr
+	}
+	return os.Stdout
+}
+
+func emitCIReport(target reportTarget) int {
+	switch target.Options.Format {
+	case "json":
+		return target.json()
+	case "html":
+		return target.html()
+	case "sarif":
+		return target.sarif()
+	default:
+		return 0
+	}
+}
+
+func applyCIIncompletePolicy(summaryW io.Writer, analysis *model.Analysis, ci ciConfig, gateResult *quality.GateResult) {
+	switch {
+	case len(analysis.FailedAnalyzers) > 0:
+		gateResult.Passed = false
+		gateResult.Status = model.GateFailed
+		gateResult.Reason = incompleteReason(analysis)
+	case ci.AllowSkipped && len(analysis.SkippedAnalyzers) > 0 && analysis.AnalyzersCompleted > 0:
+		fmt.Fprintf(summaryW, "  Skipped        %d analyzer(s) had no tool installed and were not run: %s\n",
+			len(analysis.SkippedAnalyzers), strings.Join(analysis.SkippedAnalyzers, ", "))
+		if len(analysis.SkippedTools) > 0 {
+			fmt.Fprintf(summaryW, "                 Missing tools: %s\n", strings.Join(analysis.SkippedTools, ", "))
+		}
+		fmt.Fprintf(summaryW, "                 Allowed by --allow-skipped; the score covers only the analyzers that ran.\n")
+		gateResult.Reason = fmt.Sprintf(
+			"gate passed with %d analyzer(s) skipped for missing tools", len(analysis.SkippedAnalyzers))
+	default:
+		gateResult.Passed = false
+		gateResult.Status = model.GateFailed
+		if ci.AllowSkipped && analysis.AnalyzersCompleted == 0 {
+			gateResult.Reason = "no analyzer completed, so nothing was checked and --allow-skipped cannot pass this run"
+		} else {
+			gateResult.Reason = incompleteReason(analysis)
+		}
+	}
 }
 
 // summaryReasonKind 把失败原因归成一个稳定的短标记，供脚本判断该提示什么
@@ -1301,8 +1294,6 @@ func installPath(tool string) string {
 }
 
 func cmdRules(app *App, args []string) int {
-	// `--help` 必须在解析子命令之前就回应。它以横杠开头，所以下面那个「这是子命令名
-	// 吗」的判断会跳过它，转而跑默认的 list，结果要帮助却静默产出了一份规则列表
 	if hasHelp(args) {
 		fmt.Println(rulesUsage)
 		return 0
@@ -1314,100 +1305,96 @@ func cmdRules(app *App, args []string) int {
 	}
 
 	ctx := context.Background()
-
 	switch sub {
 	case "list":
-		rules, err := app.Svc.ListRules(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 1
-		}
-		if len(rules) == 0 {
-			fmt.Println("No rules defined.")
-			return 0
-		}
-		fmt.Printf("\n  %-32s %-10s %-8s %s\n", "RULE", "SEVERITY", "ENABLED", "SOURCE")
-		fmt.Printf("  %s\n", strings.Repeat("─", 72))
-		for _, r := range rules {
-			source := "custom"
-			if r.Builtin {
-				source = "built-in"
-			}
-			enabled := "yes"
-			if !r.Enabled {
-				enabled = "no"
-			}
-			fmt.Printf("  %-32s %-10s %-8s %s\n", truncate(r.Name, 32), r.Severity, enabled, source)
-		}
-		fmt.Printf("\n  %d rule(s)\n\n", len(rules))
-		return 0
-
+		return cmdRulesList(ctx, app)
 	case "export":
-		// 输出一段与 fizzra.yaml 兼容的规则块
-		rules, err := app.Svc.ListRules(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 1
-		}
-		out := rulesFile{Rules: make([]ruleYAML, 0, len(rules))}
-		for _, r := range rules {
-			out.Rules = append(out.Rules, ruleYAML{
-				Name:     r.Name,
-				Analyzer: r.Analyzer,
-				Severity: string(r.Severity),
-				Message:  r.Message,
-				Advice:   r.Advice,
-				Patterns: r.Patterns,
-				Paths:    r.Paths,
-				Exclude:  r.Exclude,
-				Enabled:  &r.Enabled,
-				Builtin:  r.Builtin,
-
-				RequireLoop:  r.RequireLoop,
-				ForbidInLoop: r.ForbidInLoop,
-			})
-		}
-		enc := yaml.NewEncoder(os.Stdout)
-		enc.SetIndent(2)
-		if err := enc.Encode(out); err != nil {
-			fmt.Fprintf(os.Stderr, "encode rules: %v\n", err)
-			return 1
-		}
-		if err := enc.Close(); err != nil {
-			fmt.Fprintf(os.Stderr, "close encoder: %v\n", err)
-			return 1
-		}
-		return 0
-
+		return cmdRulesExport(ctx, app)
 	case "check":
-		// 校验每条模式都能编译。对一个把规则纳入版本控制的仓库，这在 CI 里很有用
-		rules, err := app.Svc.ListRules(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "error: %v\n", err)
-			return 1
-		}
-		bad := 0
-		for _, r := range rules {
-			if _, err := app.Svc.ValidateRule(r); err != nil {
-				fmt.Printf("  INVALID  %s: %v\n", r.Name, err)
-				bad++
-			}
-		}
-		if bad == 0 {
-			fmt.Printf("  All %d rule(s) compile cleanly.\n", len(rules))
-			return 0
-		}
-		fmt.Printf("\n  %d invalid rule(s)\n", bad)
-		return 1
-
+		return cmdRulesCheck(ctx, app)
 	case "help", "--help", "-h":
 		fmt.Println(rulesUsage)
 		return 0
-
 	default:
 		fmt.Fprintf(os.Stderr, "unknown rules subcommand %q\n\n%s\n", sub, rulesUsage)
 		return 2
 	}
+}
+
+func cmdRulesList(ctx context.Context, app *App) int {
+	rules, err := app.Svc.ListRules(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	if len(rules) == 0 {
+		fmt.Println("No rules defined.")
+		return 0
+	}
+	fmt.Printf("\n  %-32s %-10s %-8s %s\n", "RULE", "SEVERITY", "ENABLED", "SOURCE")
+	fmt.Printf("  %s\n", strings.Repeat("─", 72))
+	for _, r := range rules {
+		source := "custom"
+		if r.Builtin {
+			source = "built-in"
+		}
+		enabled := "yes"
+		if !r.Enabled {
+			enabled = "no"
+		}
+		fmt.Printf("  %-32s %-10s %-8s %s\n", truncate(r.Name, 32), r.Severity, enabled, source)
+	}
+	fmt.Printf("\n  %d rule(s)\n\n", len(rules))
+	return 0
+}
+
+func cmdRulesExport(ctx context.Context, app *App) int {
+	rules, err := app.Svc.ListRules(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	out := rulesFile{Rules: make([]ruleYAML, 0, len(rules))}
+	for _, r := range rules {
+		out.Rules = append(out.Rules, ruleYAML{
+			Name: r.Name, Analyzer: r.Analyzer, Severity: string(r.Severity),
+			Message: r.Message, Advice: r.Advice, Patterns: r.Patterns,
+			Paths: r.Paths, Exclude: r.Exclude, Enabled: &r.Enabled, Builtin: r.Builtin,
+			RequireLoop: r.RequireLoop, ForbidInLoop: r.ForbidInLoop,
+		})
+	}
+	enc := yaml.NewEncoder(os.Stdout)
+	enc.SetIndent(2)
+	if err := enc.Encode(out); err != nil {
+		fmt.Fprintf(os.Stderr, "encode rules: %v\n", err)
+		return 1
+	}
+	if err := enc.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "close encoder: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func cmdRulesCheck(ctx context.Context, app *App) int {
+	rules, err := app.Svc.ListRules(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 1
+	}
+	bad := 0
+	for _, r := range rules {
+		if _, err := app.Svc.ValidateRule(r); err != nil {
+			fmt.Printf("  INVALID  %s: %v\n", r.Name, err)
+			bad++
+		}
+	}
+	if bad == 0 {
+		fmt.Printf("  All %d rule(s) compile cleanly.\n", len(rules))
+		return 0
+	}
+	fmt.Printf("\n  %d invalid rule(s)\n", bad)
+	return 1
 }
 
 const rulesUsage = `Usage: fizzra rules <subcommand>

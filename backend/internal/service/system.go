@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/rolingg/fizzra/backend/internal/analyzer"
+	"github.com/rolingg/fizzra/backend/internal/config"
 )
 
 // SystemInfo 汇总服务器信息，供关于页面和命令行使用
@@ -40,6 +41,37 @@ type SystemInfo struct {
 	// 暴露它不是为了在面板里重复判定逻辑，而是让门禁线跟随配置。项目页和总览页
 	// 画同一个数字时读同一份来源，才不会互相矛盾
 	MinScore float64 `json:"minScore"`
+	// CPUCount 与扫描并发字段供系统页展示宿主机核数并支持运行时调节资源占用档位
+	CPUCount                int `json:"cpuCount"`
+	ScanConcurrency         int `json:"scanConcurrency"`
+	HeavyConcurrency        int `json:"heavyConcurrency"`
+	DefaultConcurrency      int `json:"defaultConcurrency"`
+	DefaultHeavyConcurrency int `json:"defaultHeavyConcurrency"`
+}
+
+// SetConcurrency 运行时更新扫描并发与重型资源组上限，传 0 表示恢复按宿主机核数自动计算的默认值
+func (s *Service) SetConcurrency(ctx context.Context, concurrency, heavyConcurrency int) (SystemInfo, error) {
+	if concurrency < 0 || concurrency > 16 {
+		return SystemInfo{}, fmt.Errorf("%w: concurrency must be between 0 (auto) and 16", ErrInvalid)
+	}
+	if heavyConcurrency < 0 || heavyConcurrency > 4 {
+		return SystemInfo{}, fmt.Errorf("%w: heavyConcurrency must be between 0 (auto) and 4", ErrInvalid)
+	}
+
+	s.settingsMu.Lock()
+	if err := s.saveSetting(settingKeyConcurrency, persistedConcurrency{
+		Concurrency:      concurrency,
+		HeavyConcurrency: heavyConcurrency,
+	}); err != nil {
+		s.settingsMu.Unlock()
+		return SystemInfo{}, err
+	}
+	s.Cfg.SetConcurrency(concurrency, heavyConcurrency)
+	s.settingsMu.Unlock()
+
+	snap := s.Cfg.ScanSnapshot()
+	s.Log.Info("scan concurrency changed", "concurrency", snap.Concurrency, "heavyConcurrency", snap.HeavyConcurrency)
+	return s.Info(ctx), nil
 }
 
 // SetOffline 开关后续扫描的网络访问
@@ -335,17 +367,22 @@ func (s *Service) Info(ctx context.Context) SystemInfo {
 	}
 	workDir, _ := os.Getwd()
 	info := SystemInfo{
-		Version:         Version,
-		Mode:            s.Cfg.Server.Mode,
-		Database:        s.Cfg.Database.DSN,
-		Workspace:       s.Cfg.Workspace.Root,
-		WorkDir:         workDir,
-		ConfigFile:      s.Cfg.Source,
-		Tools:           s.Avail.Snapshot(),
-		Offline:         scan.Offline,
-		AnalyzerOptions: scan.AnalyzerOptions,
-		ToolDirs:        toolDirs,
-		MinScore:        s.Cfg.Quality.MinScore,
+		Version:                 Version,
+		Mode:                    s.Cfg.Server.Mode,
+		Database:                s.Cfg.Database.DSN,
+		Workspace:               s.Cfg.Workspace.Root,
+		WorkDir:                 workDir,
+		ConfigFile:              s.Cfg.Source,
+		Tools:                   s.Avail.Snapshot(),
+		Offline:                 scan.Offline,
+		AnalyzerOptions:         scan.AnalyzerOptions,
+		ToolDirs:                toolDirs,
+		MinScore:                s.Cfg.Quality.MinScore,
+		CPUCount:                runtime.NumCPU(),
+		ScanConcurrency:         scan.Concurrency,
+		HeavyConcurrency:        scan.HeavyConcurrency,
+		DefaultConcurrency:      config.DefaultScanConcurrency(),
+		DefaultHeavyConcurrency: config.DefaultHeavyConcurrency(),
 	}
 	info.Analyzers = analyzer.Readiness(s.Registry, s.Avail)
 	if s.Enqueuer != nil {

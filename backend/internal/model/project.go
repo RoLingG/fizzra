@@ -206,6 +206,14 @@ type Analysis struct {
 	Branch string `json:"branch" gorm:"size:128"`
 	Commit string `json:"commit" gorm:"size:64"`
 
+	// Scope 记录扫描范围：空或 "full" 表示全量扫描；"changed" 表示可选的 Git 变更增量扫描
+	// 增量扫描不覆盖项目主看板的全量基线评分与趋势曲线
+	Scope string `json:"scope,omitempty" gorm:"index;size:16;default:full"`
+	// BaseRef 增量扫描对比的 Git 基线引用（为空表示工作区未提交/未跟踪改动）
+	BaseRef string `json:"baseRef,omitempty" gorm:"size:128"`
+	// ChangedFiles 增量扫描实际聚焦的相对文件路径列表
+	ChangedFiles StringSlice `json:"changedFiles,omitempty" gorm:"type:text"`
+
 	Path string `json:"path" gorm:"size:512"`
 
 	Analyzers StringSlice `json:"analyzers" gorm:"type:text"`
@@ -220,12 +228,14 @@ type Analysis struct {
 	// Error 保存运行失败的原因
 	Error string `json:"error" gorm:"type:text"`
 
-	// 计数做了反规范化，面板因此不需要聚合查询
+	// 计数做了反规范化，面板因此不需要聚合查询（均仅统计活跃 open 问题）
 	TotalIssues    int `json:"totalIssues"`
 	CriticalIssues int `json:"criticalIssues"`
 	ErrorIssues    int `json:"errorIssues"`
 	WarningIssues  int `json:"warningIssues"`
 	InfoIssues     int `json:"infoIssues"`
+	// SuppressedIssues 统计本次分析中被标为已忽略或误报的问题数，避免数量差异无从追溯
+	SuppressedIssues int `json:"suppressedIssues"`
 
 	Score      float64 `json:"score"`
 	GateStatus string  `json:"gateStatus" gorm:"size:16"`
@@ -297,6 +307,12 @@ const (
 	GatePassed  = "passed"
 	GateFailed  = "failed"
 	GateSkipped = "skipped"
+)
+
+// 扫描范围取值
+const (
+	ScopeFull    = "full"
+	ScopeChanged = "changed"
 )
 
 // Rule 用户自定义或内置的模式规则

@@ -104,7 +104,6 @@ func findGlobalToolFallback(name string) string {
 	if name == "" {
 		return ""
 	}
-	// 带路径分隔符的显式路径不做目录搜索
 	if strings.ContainsAny(name, `/\`) {
 		if isRunnableTool(name) {
 			return name
@@ -112,73 +111,91 @@ func findGlobalToolFallback(name string) string {
 		return ""
 	}
 
-	// 先查配置或系统页指定的自定义工具目录，支持直接放二进制及最多 3 层解压子目录
-	for _, dir := range ExtraToolDirs() {
+	if p := findToolInDirs(ExtraToolDirs(), name); p != "" {
+		return p
+	}
+	if p := findToolInEnvList("FIZZRA_TOOLS_DIR", name); p != "" {
+		return p
+	}
+	if p := findToolNearBinaryOrCwd(name); p != "" {
+		return p
+	}
+	if p := findToolInHomeEnv(name); p != "" {
+		return p
+	}
+	for _, dir := range userPackageBinDirs() {
+		if p := searchFlatDir(dir, name); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func findToolInDirs(dirs []string, name string) string {
+	for _, dir := range dirs {
 		if p := searchToolDirDepth(dir, name, maxInsideToolDirDepth); p != "" {
 			return p
 		}
 	}
+	return ""
+}
 
-	// 再查 FIZZRA_TOOLS_DIR，支持多目录以及最多 3 层解压子目录与 bin/
-	if raw := strings.TrimSpace(os.Getenv("FIZZRA_TOOLS_DIR")); raw != "" {
-		for _, dir := range filepath.SplitList(raw) {
-			if dir = expandToolDir(dir); dir != "" {
-				if p := searchToolDirDepth(dir, name, maxInsideToolDirDepth); p != "" {
-					return p
-				}
+func findToolInEnvList(envKey, name string) string {
+	raw := strings.TrimSpace(os.Getenv(envKey))
+	if raw == "" {
+		return ""
+	}
+	for _, dir := range filepath.SplitList(raw) {
+		if dir = expandToolDir(dir); dir != "" {
+			if p := searchToolDirDepth(dir, name, maxInsideToolDirDepth); p != "" {
+				return p
 			}
 		}
 	}
+	return ""
+}
 
-	// 接着查 fizzra 可执行文件所在目录与当前工作目录，避免 go run 把二进制放进临时目录时漏检
-	// 两个根目录都会扫描 2 层内名为 tools、_tools 或 .tools 的目录以及同级 bin/
+func findToolNearBinaryOrCwd(name string) string {
 	var exeDir string
 	if exe, err := executablePath(); err == nil && exe != "" {
 		exeDir = filepath.Clean(filepath.Dir(exe))
 		if p := searchFlatDir(exeDir, name); p != "" {
 			return p
 		}
-		for _, dir := range findNamedToolDirs(exeDir, maxNamedToolDirDepth) {
-			if p := searchToolDirDepth(dir, name, maxInsideToolDirDepth); p != "" {
-				return p
-			}
-		}
-		if p := searchFlatDir(filepath.Join(exeDir, "bin"), name); p != "" {
+		if p := searchRootToolDirs(exeDir, name); p != "" {
 			return p
 		}
 	}
 	if cwd, err := workingDir(); err == nil && cwd != "" {
 		cwd = filepath.Clean(cwd)
 		if exeDir == "" || canonicalDirKey(cwd) != canonicalDirKey(exeDir) {
-			for _, dir := range findNamedToolDirs(cwd, maxNamedToolDirDepth) {
-				if p := searchToolDirDepth(dir, name, maxInsideToolDirDepth); p != "" {
-					return p
-				}
-			}
-			if p := searchFlatDir(filepath.Join(cwd, "bin"), name); p != "" {
+			if p := searchRootToolDirs(cwd, name); p != "" {
 				return p
 			}
 		}
 	}
+	return ""
+}
 
-	// 再查单工具目录环境变量 FIZZRA_<TOOL>_HOME
-	// 兼容 PMD、SpotBugs、Cppcheck、PHPStan，同时对 osv-scanner、gitleaks 等所有工具自动生效
-	if envKey := toolHomeEnvName(name); envKey != "" {
-		if home := expandToolDir(os.Getenv(envKey)); home != "" {
-			if p := searchToolDirDepth(home, name, maxInsideToolDirDepth); p != "" {
-				return p
-			}
-		}
-	}
-
-	// 最后用常见包管理器用户 bin 目录 fallback，避免装了工具却漏配 PATH
-	for _, dir := range userPackageBinDirs() {
-		if p := searchFlatDir(dir, name); p != "" {
+func searchRootToolDirs(root, name string) string {
+	for _, dir := range findNamedToolDirs(root, maxNamedToolDirDepth) {
+		if p := searchToolDirDepth(dir, name, maxInsideToolDirDepth); p != "" {
 			return p
 		}
 	}
+	return searchFlatDir(filepath.Join(root, "bin"), name)
+}
 
-	return ""
+func findToolInHomeEnv(name string) string {
+	envKey := toolHomeEnvName(name)
+	if envKey == "" {
+		return ""
+	}
+	home := expandToolDir(os.Getenv(envKey))
+	if home == "" {
+		return ""
+	}
+	return searchToolDirDepth(home, name, maxInsideToolDirDepth)
 }
 
 // findProjectTool 在被扫描项目目录内查找本地携带的外部工具

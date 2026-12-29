@@ -14,6 +14,7 @@ import type {
   AIProviderList,
   Analysis,
   AnalysisDetail,
+  AnalysisDiff,
   AnalyzerReadiness,
   CreateProjectInput,
   DetectedProject,
@@ -118,6 +119,14 @@ export const systemApi = {
   async setOffline(enabled: boolean): Promise<void> {
     await http.put('/system/offline', { enabled })
   },
+  /** 运行时更新扫描总并发与重型组并发上限（传 0 恢复按核数自适应默认），返回刷新后的 SystemInfo */
+  async setConcurrency(concurrency: number, heavyConcurrency: number): Promise<SystemInfo> {
+    const { data } = await http.put<Envelope<SystemInfo>>('/system/concurrency', {
+      concurrency,
+      heavyConcurrency,
+    })
+    return unwrap(data)
+  },
   /** 提交整份配置映射 */
   async setAnalyzerOptions(name: string, options: Record<string, string>): Promise<void> {
     await http.put(`/system/analyzers/${encodeURIComponent(name)}/options`, options)
@@ -216,11 +225,17 @@ export const projectApi = {
 }
 
 export const analysisApi = {
-  async start(projectId: string, analyzers?: string[]): Promise<Analysis> {
+  async start(
+    projectId: string,
+    analyzers?: string[],
+    opts?: { scope?: 'full' | 'changed'; baseRef?: string },
+  ): Promise<Analysis> {
     const { data } = await http.post<Envelope<Analysis>>('/analyses', {
       projectId,
       analyzers: analyzers?.length ? analyzers : undefined,
       trigger: 'manual',
+      scope: opts?.scope,
+      baseRef: opts?.baseRef || undefined,
     })
     return unwrap(data)
   },
@@ -244,6 +259,15 @@ export const analysisApi = {
 
   async stats(id: string): Promise<IssueStats> {
     const { data } = await http.get<Envelope<IssueStats>>(`/analyses/${encodeURIComponent(id)}/stats`)
+    return unwrap(data)
+  },
+
+  async diff(targetId: string, baseId?: string): Promise<AnalysisDiff> {
+    const params = baseId ? { base: baseId } : undefined
+    const { data } = await http.get<Envelope<AnalysisDiff>>(
+      `/analyses/${encodeURIComponent(targetId)}/diff`,
+      { params },
+    )
     return unwrap(data)
   },
 
@@ -320,8 +344,10 @@ export const issueApi = {
     return unwrap(data)
   },
 
-  async setStatus(id: string, status: string): Promise<Issue> {
-    const { data } = await http.patch<Envelope<Issue>>(`/issues/${encodeURIComponent(id)}`, { status })
+  async setStatus(id: string, status: string, note?: string): Promise<Issue> {
+    const payload: { status: string; note?: string } = { status }
+    if (note !== undefined) payload.note = note
+    const { data } = await http.patch<Envelope<Issue>>(`/issues/${encodeURIComponent(id)}`, payload)
     return unwrap(data)
   },
 }

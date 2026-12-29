@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 问题详情右侧抽屉：展示严重级别、依赖链路、修复建议、位置/源码、元信息、关联筛选与分诊操作
+// 问题详情右侧抽屉
+// 展示严重级别、依赖链路、修复建议、位置源码、元信息、关联筛选与忽略误报操作
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -13,6 +14,8 @@ const props = defineProps<{
   open: boolean
   issue: Issue | null
   sameRuleCount: number
+  hideRelated?: boolean
+  readOnly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -21,7 +24,7 @@ const emit = defineEmits<{
   'filter-file': []
   'copy-location': [issue: Issue]
   'copy-fix-prompt': [issue: Issue]
-  ignore: [issue: Issue]
+  triage: [issue: Issue, status: 'ignored' | 'false_positive']
   'set-status': [issue: Issue, status: 'ignored' | 'false_positive' | 'open']
 }>()
 
@@ -70,6 +73,9 @@ const drawerSize = computed(() => (widened.value ? 'min(960px, 92vw)' : 'min(680
           :type="issue.origin === 'direct' ? 'warning' : 'info'"
         >
           {{ t(`issue.origin_${issue.origin}`) }}
+        </el-tag>
+        <el-tag v-if="issue.status !== 'open'" size="small" type="info" effect="plain">
+          {{ statusLabel(issue.status) }}
         </el-tag>
 
         <button
@@ -135,6 +141,14 @@ const drawerSize = computed(() => (widened.value ? 'min(960px, 92vw)' : 'min(680
             <dd>{{ formatDate(issue.createdAt) }}</dd>
             <dt>{{ t('issue.statusLabel') }}</dt>
             <dd>{{ statusLabel(issue.status) }}</dd>
+            <template v-if="issue.triageNote">
+              <dt>{{ t('issue.triageNoteTitle') }}</dt>
+              <dd class="triage-note-text">{{ issue.triageNote }}</dd>
+            </template>
+            <template v-if="issue.triagedAt">
+              <dt>{{ t('issue.triagedAtLabel') }}</dt>
+              <dd>{{ formatDate(issue.triagedAt) }}</dd>
+            </template>
             <dt>{{ t('issue.fingerprint') }}</dt>
             <dd class="mono">{{ issue.fingerprint }}</dd>
           </dl>
@@ -142,7 +156,7 @@ const drawerSize = computed(() => (widened.value ? 'min(960px, 92vw)' : 'min(680
         <p class="muted footnote">{{ t('issue.fingerprintNote') }}</p>
       </div>
 
-      <div v-if="sameRuleCount > 0 || issue.file" class="detail-block">
+      <div v-if="!hideRelated && (sameRuleCount > 0 || issue.file)" class="detail-block">
         <h3 class="block-title">{{ t('issue.related') }}</h3>
         <div class="related detail-box">
           <button v-if="sameRuleCount > 0" type="button" class="related-link" @click="emit('filter-rule')">
@@ -164,20 +178,20 @@ const drawerSize = computed(() => (widened.value ? 'min(960px, 92vw)' : 'min(680
           {{ t('issue.ruleDocs') }}
         </a>
         <div class="detail-actions">
-          <el-button :icon="'CopyDocument'" @click="emit('copy-fix-prompt', issue)">
+          <el-button v-if="!readOnly" :icon="'CopyDocument'" @click="emit('copy-fix-prompt', issue)">
             {{ t('issue.copyFixPrompt') }}
           </el-button>
-          <el-button v-if="issue.status === 'open'" @click="emit('ignore', issue)">
+          <el-button v-if="!readOnly && issue.status === 'open'" @click="emit('triage', issue, 'ignored')">
             {{ t('issue.ignore') }}
           </el-button>
           <el-button
-            v-if="issue.status === 'open'"
-            @click="emit('set-status', issue, 'false_positive')"
+            v-if="!readOnly && issue.status === 'open'"
+            @click="emit('triage', issue, 'false_positive')"
           >
             {{ t('issue.falsePositive') }}
           </el-button>
           <el-button
-            v-if="issue.status !== 'open'"
+            v-if="!readOnly && issue.status !== 'open'"
             type="primary"
             @click="emit('set-status', issue, 'open')"
           >
@@ -255,7 +269,15 @@ const drawerSize = computed(() => (widened.value ? 'min(960px, 92vw)' : 'min(680
 }
 
 :global(.issue-drawer) {
-  transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  transition:
+    transform 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    width 0.26s cubic-bezier(0.16, 1, 0.3, 1) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :global(.issue-drawer) {
+    transition: none !important;
+  }
 }
 
 .rule {
@@ -339,6 +361,12 @@ const drawerSize = computed(() => (widened.value ? 'min(960px, 92vw)' : 'min(680
 .meta dd {
   margin: 0;
   word-break: break-all;
+}
+
+.triage-note-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
 }
 
 .footnote {

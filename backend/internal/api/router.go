@@ -46,6 +46,8 @@ func NewRouter(h *Handler, opts RouterOptions) *gin.Engine {
 		v1.GET("/analyzers", h.listAnalyzers)
 		// 离线模式可运行时切换，正确答案取决于机器当下的连通性，无需重启
 		v1.PUT("/system/offline", h.setOffline)
+		// 扫描并发与重型组限流可运行时调节，持久化到 SQLite，下次扫描立即生效
+		v1.PUT("/system/concurrency", h.setConcurrency)
 		// 逐分析器设置，对照分析器自己声明的结构校验
 		v1.PUT("/system/analyzers/:name/options", h.setAnalyzerOptions)
 		// 自定义工具目录与手动重探，修改后立即重新探测，无需重启
@@ -87,6 +89,7 @@ func NewRouter(h *Handler, opts RouterOptions) *gin.Engine {
 			analyses.POST("/:id/cancel", h.cancelAnalysis)
 			analyses.GET("/:id/issues", h.listIssues)
 			analyses.GET("/:id/stats", h.analysisStats)
+			analyses.GET("/:id/diff", h.analysisDiff)
 			analyses.GET("/:id/ai/prompt-pack", h.getAnalysisPromptPack)
 			analyses.GET("/:id/ai/summary", h.getAnalysisAISummary)
 			analyses.POST("/:id/ai/summary", h.streamAnalysisAISummary)

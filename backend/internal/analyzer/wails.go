@@ -381,73 +381,92 @@ func (c *wailsChecker) inspectFile(fi FileInfo) error {
 // 这种函数最容易漏掉某个分支。现在结构一眼可见，而且漏写某种节点类型只会退化成
 // 「没有子节点」，不会给出错误答案
 func astChildren(n ast.Node) []ast.Node {
-	switch node := n.(type) {
-	// --- 语句 -------------------------------------------------------------
-	case *ast.BlockStmt:
-		return nodesOf(node.List)
-	case *ast.ExprStmt:
-		return []ast.Node{node.X}
-	case *ast.AssignStmt:
-		return join(nodesOf(node.Lhs), nodesOf(node.Rhs))
-	case *ast.ReturnStmt:
-		return nodesOf(node.Results)
-	case *ast.IfStmt:
-		return compact(node.Init, node.Cond, node.Body, node.Else)
-	case *ast.ForStmt:
-		return compact(node.Init, node.Cond, node.Post, node.Body)
-	case *ast.RangeStmt:
-		return compact(node.Key, node.Value, node.X, node.Body)
-	case *ast.SwitchStmt:
-		return compact(node.Init, node.Tag, node.Body)
-	case *ast.TypeSwitchStmt:
-		return compact(node.Init, node.Assign, node.Body)
-	case *ast.SelectStmt:
-		return []ast.Node{node.Body}
-	case *ast.CaseClause:
-		return join(nodesOf(node.List), nodesOf(node.Body))
-	case *ast.CommClause:
-		return compact(append([]ast.Node{node.Comm}, nodesOf(node.Body)...)...)
-	case *ast.LabeledStmt:
-		return []ast.Node{node.Stmt}
-	case *ast.DeclStmt:
-		return []ast.Node{node.Decl}
-	case *ast.GoStmt:
-		return []ast.Node{node.Call}
-	case *ast.DeferStmt:
-		return []ast.Node{node.Call}
-	case *ast.SendStmt:
-		return []ast.Node{node.Chan, node.Value}
-	case *ast.IncDecStmt:
-		return []ast.Node{node.X}
+	if children, ok := astStmtChildren(n); ok {
+		return children
+	}
+	if children, ok := astExprChildren(n); ok {
+		return children
+	}
+	return astTypeDeclChildren(n)
+}
 
-	// --- 表达式 -----------------------------------------------------------
+func astStmtChildren(n ast.Node) ([]ast.Node, bool) {
+	switch node := n.(type) {
+	case *ast.BlockStmt:
+		return nodesOf(node.List), true
+	case *ast.ExprStmt:
+		return []ast.Node{node.X}, true
+	case *ast.AssignStmt:
+		return join(nodesOf(node.Lhs), nodesOf(node.Rhs)), true
+	case *ast.ReturnStmt:
+		return nodesOf(node.Results), true
+	case *ast.IfStmt:
+		return compact(node.Init, node.Cond, node.Body, node.Else), true
+	case *ast.ForStmt:
+		return compact(node.Init, node.Cond, node.Post, node.Body), true
+	case *ast.RangeStmt:
+		return compact(node.Key, node.Value, node.X, node.Body), true
+	case *ast.SwitchStmt:
+		return compact(node.Init, node.Tag, node.Body), true
+	case *ast.TypeSwitchStmt:
+		return compact(node.Init, node.Assign, node.Body), true
+	case *ast.SelectStmt:
+		return []ast.Node{node.Body}, true
+	case *ast.CaseClause:
+		return join(nodesOf(node.List), nodesOf(node.Body)), true
+	case *ast.CommClause:
+		return compact(append([]ast.Node{node.Comm}, nodesOf(node.Body)...)...), true
+	case *ast.LabeledStmt:
+		return []ast.Node{node.Stmt}, true
+	case *ast.DeclStmt:
+		return []ast.Node{node.Decl}, true
+	case *ast.GoStmt:
+		return []ast.Node{node.Call}, true
+	case *ast.DeferStmt:
+		return []ast.Node{node.Call}, true
+	case *ast.SendStmt:
+		return []ast.Node{node.Chan, node.Value}, true
+	case *ast.IncDecStmt:
+		return []ast.Node{node.X}, true
+	default:
+		return nil, false
+	}
+}
+
+func astExprChildren(n ast.Node) ([]ast.Node, bool) {
+	switch node := n.(type) {
 	case *ast.CallExpr:
-		return append([]ast.Node{node.Fun}, nodesOf(node.Args)...)
+		return append([]ast.Node{node.Fun}, nodesOf(node.Args)...), true
 	case *ast.SelectorExpr:
 		// 只取 X：Sel 是字段或方法的名字标识符，不是遍历器需要访问的子表达式
-		return []ast.Node{node.X}
+		return []ast.Node{node.X}, true
 	case *ast.BinaryExpr:
-		return []ast.Node{node.X, node.Y}
+		return []ast.Node{node.X, node.Y}, true
 	case *ast.UnaryExpr:
-		return []ast.Node{node.X}
+		return []ast.Node{node.X}, true
 	case *ast.ParenExpr:
-		return []ast.Node{node.X}
+		return []ast.Node{node.X}, true
 	case *ast.StarExpr:
-		return []ast.Node{node.X}
+		return []ast.Node{node.X}, true
 	case *ast.IndexExpr:
-		return []ast.Node{node.X, node.Index}
+		return []ast.Node{node.X, node.Index}, true
 	case *ast.SliceExpr:
-		return compact(node.X, node.Low, node.High, node.Max)
+		return compact(node.X, node.Low, node.High, node.Max), true
 	case *ast.KeyValueExpr:
-		return []ast.Node{node.Key, node.Value}
+		return []ast.Node{node.Key, node.Value}, true
 	case *ast.TypeAssertExpr:
-		return []ast.Node{node.X}
+		return []ast.Node{node.X}, true
 	case *ast.CompositeLit:
-		return nodesOf(node.Elts)
+		return nodesOf(node.Elts), true
 	case *ast.FuncLit:
-		return []ast.Node{node.Type, node.Body}
+		return []ast.Node{node.Type, node.Body}, true
+	default:
+		return nil, false
+	}
+}
 
-	// --- 类型与声明 -------------------------------------------------------
+func astTypeDeclChildren(n ast.Node) []ast.Node {
+	switch node := n.(type) {
 	case *ast.ArrayType:
 		return compact(node.Len, node.Elt)
 	case *ast.MapType:

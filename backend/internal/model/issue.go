@@ -125,6 +125,10 @@ type Issue struct {
 	IsNew bool `json:"isNew" gorm:"index"`
 	// Status 默认为 open，用户可以把问题标为已忽略或误报
 	Status string `json:"status" gorm:"index;index:idx_issues_analysis_status_rank,priority:2;size:24;default:open"`
+	// TriageNote 记录人工标记忽略或误报时填写的简短说明，跨扫描按指纹继承
+	TriageNote string `json:"triageNote,omitempty" gorm:"type:text"`
+	// TriagedAt 记录最近一次状态处理（含重新打开）的时间，用于跨扫描判定最新有效决策
+	TriagedAt *time.Time `json:"triagedAt,omitempty" gorm:"index"`
 
 	// Origin 说明问题在哪，项目自己的代码里，还是它没写过的依赖里
 	// 两者可采取的行动不同，源码里的缺陷该由作者修，传递依赖的通告通常只能靠升级

@@ -134,70 +134,81 @@ type approxFunction struct {
 	Complexity int
 }
 
+type stripState struct {
+	b              strings.Builder
+	inLineComment  bool
+	inBlockComment bool
+	quote          byte
+	escaped        bool
+}
+
+func (s *stripState) stepInSpecial(src string, i int) (nextIdx int, handled bool) {
+	c := src[i]
+	if s.inLineComment {
+		if c == '\n' {
+			s.inLineComment = false
+			s.b.WriteByte(c)
+		}
+		return i, true
+	}
+	if s.inBlockComment {
+		if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+			s.inBlockComment = false
+			return i + 1, true
+		}
+		if c == '\n' {
+			s.b.WriteByte('\n')
+		}
+		return i, true
+	}
+	if s.quote == 0 {
+		return i, false
+	}
+	if s.escaped {
+		s.escaped = false
+		return i, true
+	}
+	if c == '\\' {
+		s.escaped = true
+		return i, true
+	}
+	if c == s.quote {
+		s.quote = 0
+		s.b.WriteByte(' ')
+	}
+	return i, true
+}
+
 // stripCommentsAndStrings 去掉注释并把字符串字面量替换成空串
 //
 // 只保留代码骨架，判定点计数因此不会把注释和消息文本算进去
 func stripCommentsAndStrings(src string, rules complexityRules) string {
-	var b strings.Builder
-	b.Grow(len(src))
-
-	inLineComment := false
-	inBlockComment := false
-	var quote byte
-	escaped := false
+	var st stripState
+	st.b.Grow(len(src))
 
 	for i := 0; i < len(src); i++ {
+		if next, handled := st.stepInSpecial(src, i); handled {
+			i = next
+			continue
+		}
 		c := src[i]
-
-		if inLineComment {
-			if c == '\n' {
-				inLineComment = false
-				b.WriteByte(c)
-			}
-			continue
-		}
-		if inBlockComment {
-			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
-				inBlockComment = false
-				i++
-			} else if c == '\n' {
-				b.WriteByte('\n')
-			}
-			continue
-		}
-		if quote != 0 {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if c == '\\' {
-				escaped = true
-				continue
-			}
-			if c == quote {
-				quote = 0
-				b.WriteByte(' ')
-			}
-			continue
-		}
-
 		switch {
 		case c == '/' && i+1 < len(src) && src[i+1] == '/':
-			inLineComment = true
+			st.inLineComment = true
 			i++
 		case c == '/' && i+1 < len(src) && src[i+1] == '*':
-			inBlockComment = true
+			st.inBlockComment = true
 			i++
 		case rules.hashComment && c == '#':
-			inLineComment = true
+			st.inLineComment = true
 		case c == '"' || c == '\'':
-			quote = c
-			b.WriteByte(' ')
+			st.quote = c
+			st.b.WriteByte(' ')
 		default:
-			b.WriteByte(c)
+			st.b.WriteByte(c)
 		}
 	}
-	return b.String()
+	return st.b.String()
 }
 
 // countDecisions 统计一行里出现的判定点

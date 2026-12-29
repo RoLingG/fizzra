@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 过滤与排序在服务端完成：单次扫描可达数千条，全量下发再本地过滤会拖垮大项目
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
@@ -12,6 +12,8 @@ import { useFormat } from '@/composables/useFormat'
 import { localizeIssueText } from '@/locales/ruleText'
 import { buildFixPrompt } from '@/utils/fixPrompt'
 import IssueDetailDrawer from '@/components/issue/IssueDetailDrawer.vue'
+import IssueTriageDialog from '@/components/issue/IssueTriageDialog.vue'
+import SegmentedSwitch from '@/components/SegmentedSwitch.vue'
 
 const router = useRouter()
 const { t, locale } = useI18n()
@@ -21,6 +23,11 @@ const { severityLabel, statusLabel, originHint } = useFormat()
 const props = defineProps<{
   analysisId: string
   analyzers?: string[]
+  suppressedCount?: number
+}>()
+
+const emit = defineEmits<{
+  'triage-changed': []
 }>()
 
 const pageSizes = [25, 50, 100, 200]
@@ -44,6 +51,43 @@ const filters = reactive({
 
 const selected = ref<Issue | null>(null)
 const drawerOpen = ref(false)
+const triageOpen = ref(false)
+const triageMode = ref<'ignored' | 'false_positive'>('ignored')
+const triageTarget = ref<Issue | null>(null)
+const triageSubmitting = ref(false)
+
+type StatusView = 'open' | 'hidden' | 'all'
+
+/** 顶部醒目的状态分段切换，与服务端 status 筛选保持双向同步 */
+const statusView = computed<StatusView>({
+  get() {
+    const s = filters.statuses
+    if (s.length === 1 && s[0] === 'open') return 'open'
+    if (!s.includes('open') && (s.includes('ignored') || s.includes('false_positive'))) return 'hidden'
+    return 'all'
+  },
+  set(mode: StatusView) {
+    if (mode === 'open') filters.statuses = ['open']
+    else if (mode === 'hidden') filters.statuses = ['ignored', 'false_positive']
+    else filters.statuses = ['open', 'ignored', 'false_positive']
+    filters.page = 1
+  },
+})
+
+const statusViewOptions = computed(() => {
+  const hiddenCount = props.suppressedCount ?? 0
+  return [
+    { value: 'open', label: t('issue.viewOpen') },
+    {
+      value: 'hidden',
+      label:
+        hiddenCount > 0
+          ? t('issue.viewHiddenCount', { count: hiddenCount })
+          : t('issue.viewHidden'),
+    },
+    { value: 'all', label: t('issue.viewAll') },
+  ]
+})
 
 /** 任意过滤条件收窄了结果集 */
 const filtered = computed(
@@ -233,31 +277,42 @@ function openPage(issue: Issue) {
   router.push({ name: 'issue-detail', params: { id: issue.id } })
 }
 
-/** 更新分诊状态。默认过滤会隐藏非 open 的问题，故重新加载即可 */
-async function setStatus(issue: Issue, status: 'ignored' | 'false_positive' | 'open') {
+/** 更新分诊状态。修改后同步重载列表并通知父级刷新评分、门禁与计数 */
+async function setStatus(issue: Issue, status: 'ignored' | 'false_positive' | 'open', note?: string) {
   try {
-    await issueApi.setStatus(issue.id, status)
+    const updated = await issueApi.setStatus(issue.id, status, note)
     ElMessage.success(
       status === 'open' ? t('issue.reopened') : t('issue.markedAs', { status: statusLabel(status) }),
     )
-    // 列表已被重新加载，无需再改动本地数组
+    if (selected.value?.id === updated.id) {
+      selected.value = updated
+      if (!filters.statuses.includes(updated.status)) {
+        drawerOpen.value = false
+      }
+    }
+    detailStatsAnalysisId = ''
     await load()
+    emit('triage-changed')
   } catch (error) {
     reportError(error, t('errors.updateIssue'))
   }
 }
 
-async function ignore(issue: Issue) {
+function openTriageDialog(issue: Issue, mode: 'ignored' | 'false_positive') {
+  triageTarget.value = issue
+  triageMode.value = mode
+  triageOpen.value = true
+}
+
+async function confirmTriage(note: string) {
+  if (!triageTarget.value || triageSubmitting.value) return
+  triageSubmitting.value = true
   try {
-    await ElMessageBox.confirm(t('issue.ignoreConfirmBody'), t('issue.ignoreConfirmTitle'), {
-      confirmButtonText: t('issue.ignore'),
-      cancelButtonText: t('common.cancel'),
-      type: 'warning',
-    })
-  } catch {
-    return
+    await setStatus(triageTarget.value, triageMode.value, note)
+    triageOpen.value = false
+  } finally {
+    triageSubmitting.value = false
   }
-  await setStatus(issue, 'ignored')
 }
 
 /** 复制 file:line 引用，供粘贴到编辑器或工单 */
@@ -291,6 +346,13 @@ defineExpose({ reload: load })
 
 <template>
   <div class="issue-table">
+    <div class="status-bar">
+      <SegmentedSwitch v-model="statusView" :options="statusViewOptions" size="sm" />
+      <span v-loading="loading" class="count muted">
+        {{ t('issue.summary', total) }}
+      </span>
+    </div>
+
     <div class="toolbar">
       <el-input
         v-model="filters.search"
@@ -325,18 +387,6 @@ defineExpose({ reload: load })
         <el-option v-for="a in analyzers" :key="a" :label="a" :value="a" />
       </el-select>
 
-      <el-select
-        v-model="filters.statuses"
-        multiple
-        collapse-tags
-        :placeholder="t('issue.statusPlaceholder')"
-        class="filter"
-      >
-        <el-option :label="t('status.open')" value="open" />
-        <el-option :label="t('status.ignored')" value="ignored" />
-        <el-option :label="t('status.falsePositive')" value="false_positive" />
-      </el-select>
-
       <el-select v-model="filters.orderBy" class="filter" :aria-label="t('issue.sortBySeverity')">
         <el-option :label="t('issue.sortBySeverity')" value="severity" />
         <el-option :label="t('issue.sortByFile')" value="file" />
@@ -364,12 +414,6 @@ defineExpose({ reload: load })
           {{ filters.file }}
         </el-tag>
       </div>
-    </div>
-
-    <div class="summary muted">
-      <span v-loading="loading" class="count">
-        {{ t('issue.summary', total) }}
-      </span>
     </div>
 
     <aside v-if="dependencyCount > 0" class="notice notice-info dependency-note">
@@ -430,12 +474,21 @@ defineExpose({ reload: load })
             >
               {{ t(`issue.origin_${row.origin}`) }}
             </span>
+            <span
+              v-if="row.status !== 'open'"
+              class="status-pill"
+            >
+              {{ statusLabel(row.status) }}
+            </span>
             {{ truncate(row.message, 150) }}
             <span v-if="hasFix(row)" class="fix-badge" :title="t('issue.badgeFixHint')">
               {{ t('issue.badgeFix') }}
             </span>
           </div>
-          <div v-if="row.advice" class="advice muted">{{ truncate(row.advice, 110) }}</div>
+          <div v-if="row.triageNote" class="triage-note-line">
+            {{ t('issue.triageNoteInline', { note: truncate(row.triageNote, 110) }) }}
+          </div>
+          <div v-else-if="row.advice" class="advice muted">{{ truncate(row.advice, 110) }}</div>
         </template>
       </el-table-column>
 
@@ -488,8 +541,16 @@ defineExpose({ reload: load })
       @filter-file="filterByFile"
       @copy-location="copyLocation"
       @copy-fix-prompt="copyFixPrompt"
-      @ignore="ignore"
+      @triage="openTriageDialog"
       @set-status="setStatus"
+    />
+
+    <IssueTriageDialog
+      v-model:open="triageOpen"
+      :mode="triageMode"
+      :issue="triageTarget"
+      :submitting="triageSubmitting"
+      @confirm="confirmTriage"
     />
   </div>
 </template>
@@ -532,8 +593,39 @@ defineExpose({ reload: load })
   margin-right: var(--s-xxs);
 }
 
-.summary {
+.status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s-sm);
+  padding-bottom: var(--s-sm);
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+}
+
+.status-bar .count {
   font: var(--t-body-sm);
+}
+
+.status-pill {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  background: var(--surface-strong);
+  color: var(--text-muted);
+  font: var(--t-caption);
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
+.triage-note-line {
+  font-size: 12px;
+  margin-top: 2px;
+  color: var(--text-muted);
 }
 
 .count {

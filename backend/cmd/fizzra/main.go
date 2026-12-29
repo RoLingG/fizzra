@@ -332,7 +332,11 @@ func bootstrap(cfg *config.Config, log *slog.Logger) (*App, error) {
 	}
 
 	queueCfg := task.DefaultConfig()
-	queueCfg.Workers = cfg.Scan.Concurrency
+	// 并发扫描的项目数保守封顶在队列默认值，仅当用户显式把 concurrency 调得更小时才向下收敛
+	// 避免多项目同时扫描把内存峰值按项目数与重型分析器数成倍放大
+	if cfg.Scan.Concurrency > 0 && cfg.Scan.Concurrency < queueCfg.Workers {
+		queueCfg.Workers = cfg.Scan.Concurrency
+	}
 	queueCfg.OnTerminal = func(ev task.TerminalEvent) {
 		eng.Events.Publish(engine.ScanEvent{
 			Type:       "finished",

@@ -788,66 +788,30 @@ func openStringAt(line string, offset int, syntax Syntax) bool {
 // 它把该行走一遍，语言声明支持块嵌套时按嵌套处理，一旦越过偏移就停下
 func offsetInComment(line string, offset int, syntax Syntax) bool {
 	c := syntax.Comment()
-	if c.BlockOpen == "" && len(c.Line) == 0 {
-		return false
-	}
-	if offset < 0 || offset > len(line) {
+	if (c.BlockOpen == "" && len(c.Line) == 0) || offset < 0 || offset > len(line) {
 		return false
 	}
 
 	depth := 0
 	for i := 0; i < len(line); {
 		if depth > 0 {
-			// 找两种定界符里先出现的那个，因为嵌套的开必须先于它所包裹的闭合被计数。
-			// 直接跳到下一个闭合会完全跳过内层的开，注释于是看起来提前一层结束
-			closeIdx := indexFrom(line, i, c.BlockClose)
-			openIdx := -1
-			if c.BlockNests && c.BlockOpen != "" {
-				openIdx = indexFrom(line, i, c.BlockOpen)
+			nextI, nextDepth, done, inComment := advanceOffsetBlockComment(line, i, offset, depth, c)
+			if done {
+				return inComment
 			}
-
-			switch {
-			case closeIdx < 0 && openIdx < 0:
-				// 走到行尾之外，仍在里面
-				return true
-			case openIdx >= 0 && (closeIdx < 0 || openIdx < closeIdx):
-				// 更深的开先出现
-				if openIdx >= offset {
-					return true
-				}
-				depth++
-				i = openIdx + len(c.BlockOpen)
-			default:
-				// 闭合先出现。如果它落在偏移处或之后，该偏移就在这一层内部
-				if closeIdx >= offset {
-					return true
-				}
-				depth--
-				if !c.BlockNests {
-					// 不支持嵌套的注释，一个闭合就结束，不管前面有多少个开
-					depth = 0
-				}
-				i = closeIdx + len(c.BlockClose)
-			}
+			i, depth = nextI, nextDepth
 			continue
 		}
-
-		// 不在注释里：行注释会吞掉该行剩余部分
-		for _, prefix := range c.Line {
-			if strings.HasPrefix(line[i:], prefix) {
-				return offset >= i
-			}
+		if hasAnyLineCommentPrefix(line[i:], c.Line) {
+			return offset >= i
 		}
 		if c.BlockOpen != "" && strings.HasPrefix(line[i:], c.BlockOpen) {
-			// 字符串里的开注释标记不是注释。把这个判断委托到这里，两道过滤器因此不会对
-			// 同一个字符给出矛盾结论
 			if offsetInStringLiteral(line, i, syntax) {
 				i++
 				continue
 			}
 			depth++
 			i += len(c.BlockOpen)
-			// 偏移处在开标记之处或之后，所以它在注释里
 			if i >= offset {
 				return true
 			}
@@ -859,6 +823,41 @@ func offsetInComment(line string, offset int, syntax Syntax) bool {
 		i++
 	}
 	return depth > 0
+}
+
+func advanceOffsetBlockComment(line string, i, offset, depth int, c CommentSyntax) (nextI, nextDepth int, done, inComment bool) {
+	closeIdx := indexFrom(line, i, c.BlockClose)
+	openIdx := -1
+	if c.BlockNests && c.BlockOpen != "" {
+		openIdx = indexFrom(line, i, c.BlockOpen)
+	}
+	switch {
+	case closeIdx < 0 && openIdx < 0:
+		return i, depth, true, true
+	case openIdx >= 0 && (closeIdx < 0 || openIdx < closeIdx):
+		if openIdx >= offset {
+			return i, depth, true, true
+		}
+		return openIdx + len(c.BlockOpen), depth + 1, false, false
+	default:
+		if closeIdx >= offset {
+			return i, depth, true, true
+		}
+		nextDepth = depth - 1
+		if !c.BlockNests {
+			nextDepth = 0
+		}
+		return closeIdx + len(c.BlockClose), nextDepth, false, false
+	}
+}
+
+func hasAnyLineCommentPrefix(rest string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if strings.HasPrefix(rest, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // indexFrom 就是 strings.Index，但从指定位置开始

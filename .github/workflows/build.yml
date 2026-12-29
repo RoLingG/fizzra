@@ -42,8 +42,16 @@ jobs:
       - name: Vet
         run: go vet ./backend/...
 
+      - name: Core test suite
+        run: go test -race ./backend/test/...
+
       - name: Build (no dashboard)
         run: go build -o /tmp/fizzra ./backend/cmd/fizzra
+
+      - name: Build (noweb slim CLI)
+        run: |
+          go build -tags noweb -o /tmp/fizzra-cli ./backend/cmd/fizzra
+          /tmp/fizzra-cli version
 
       - name: Smoke test the binary
         run: |
@@ -129,7 +137,10 @@ jobs:
           export CGO_ENABLED=0
           GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o fizzra-linux-amd64 ./backend/cmd/fizzra
           GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o fizzra-windows-amd64.exe ./backend/cmd/fizzra
+          GOOS=linux   GOARCH=amd64 go build -trimpath -tags noweb -ldflags "$LDFLAGS" -o fizzra-cli-linux-amd64 ./backend/cmd/fizzra
+          GOOS=windows GOARCH=amd64 go build -trimpath -tags noweb -ldflags "$LDFLAGS" -o fizzra-cli-windows-amd64.exe ./backend/cmd/fizzra
           ./fizzra-linux-amd64 version
+          ./fizzra-cli-linux-amd64 version
 
       - uses: actions/upload-artifact@v6
         with:
@@ -141,6 +152,18 @@ jobs:
         with:
           name: fizzra-windows-amd64
           path: fizzra-windows-amd64.exe
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: fizzra-cli-linux-amd64
+          path: fizzra-cli-linux-amd64
+          retention-days: 30
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: fizzra-cli-windows-amd64
+          path: fizzra-cli-windows-amd64.exe
           retention-days: 30
 
       - name: Verify the binary serves a dashboard
@@ -180,5 +203,7 @@ jobs:
           files: |
             fizzra-linux-amd64
             fizzra-windows-amd64.exe
+            fizzra-cli-linux-amd64
+            fizzra-cli-windows-amd64.exe
           fail_on_unmatched_files: true
           generate_release_notes: true

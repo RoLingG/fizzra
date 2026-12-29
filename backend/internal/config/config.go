@@ -67,6 +67,8 @@ type WorkspaceConfig struct {
 type ScanConfig struct {
 	// Concurrency 同时执行的分析数
 	Concurrency int `yaml:"concurrency"`
+	// HeavyConcurrency 重型编译/运行时组（Go 编译类、JVM、V8 等）的最大并发数，0 表示按核数自动决定
+	HeavyConcurrency int `yaml:"heavyConcurrency"`
 	// Timeout 单次分析的墙上时间预算
 	Timeout time.Duration `yaml:"timeout"`
 	// PerToolTimeout 单个外部工具的墙上时间预算
@@ -135,6 +137,29 @@ func (c *Config) SetOffline(offline bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.Scan.Offline = offline
+}
+
+// SetConcurrency 运行时更新扫描总并发与重型组并发上限，传 <=0 表示恢复按宿主机核数自动计算的默认值
+func (c *Config) SetConcurrency(concurrency, heavyConcurrency int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if concurrency <= 0 {
+		concurrency = DefaultScanConcurrency()
+	}
+	if concurrency > 16 {
+		concurrency = 16
+	}
+	if heavyConcurrency <= 0 {
+		heavyConcurrency = DefaultHeavyConcurrency()
+	}
+	if heavyConcurrency > 4 {
+		heavyConcurrency = 4
+	}
+	if heavyConcurrency > concurrency {
+		heavyConcurrency = concurrency
+	}
+	c.Scan.Concurrency = concurrency
+	c.Scan.HeavyConcurrency = heavyConcurrency
 }
 
 // SetAnalyzerOptions 用给定映射替换某个分析器的选项，传空表示回到默认
@@ -295,11 +320,12 @@ func Default() *Config {
 			Root: filepath.Join(root, "workspace"),
 		},
 		Scan: ScanConfig{
-			Concurrency:    defaultScanConcurrency(),
-			Timeout:        10 * time.Minute,
-			PerToolTimeout: 3 * time.Minute,
-			AutoInstall:    false,
-			MaxIssues:      5000,
+			Concurrency:      DefaultScanConcurrency(),
+			HeavyConcurrency: DefaultHeavyConcurrency(),
+			Timeout:          10 * time.Minute,
+			PerToolTimeout:   3 * time.Minute,
+			AutoInstall:      false,
+			MaxIssues:        5000,
 		},
 		Quality: QualityConfig{
 			MinScore:      70,
@@ -312,17 +338,27 @@ func Default() *Config {
 	}
 }
 
-// defaultScanConcurrency 按宿主 CPU 核数给出默认分析器并发度（限制在 4..6）
-// 多模块全栈扫描通常包含 15~20 个分析器，过低会导致严重串行排队，过高则会争抢内存与编译缓存
-func defaultScanConcurrency() int {
+// DefaultScanConcurrency 按宿主 CPU 核数给出保守且弹性的默认分析器并发度，范围限制在 2 到 8
+// 弱机与双核 CI 降到 2 防止内存和 CPU 打满，高核主机放宽到 8 让轻量与跨语言工具充分并行，
+// Go 编译类与 JVM、V8、Rust 等重型工具另由引擎内资源组进一步限流
+func DefaultScanConcurrency() int {
 	n := runtime.NumCPU() / 2
-	if n < 4 {
-		return 4
+	if n < 2 {
+		return 2
 	}
-	if n > 6 {
-		return 6
+	if n > 8 {
+		return 8
 	}
 	return n
+}
+
+// DefaultHeavyConcurrency 按宿主机逻辑线程数返回重型资源组默认并发上限
+// 逻辑线程数不超过 4 时严格串行（1），常规与高核开发机保持 2
+func DefaultHeavyConcurrency() int {
+	if runtime.NumCPU() <= 4 {
+		return 1
+	}
+	return 2
 }
 
 // Load 从所给路径读取配置。路径为空时走标准搜索顺序。文件缺失不算错误，除非是
@@ -410,102 +446,87 @@ func normaliseAliasesNode(doc *yaml.Node) []error {
 	if doc == nil || len(doc.Content) == 0 {
 		return nil
 	}
+	w := &aliasNormaliser{visited: map[*yaml.Node]bool{}}
+	w.walk(doc, "")
+	return w.problems
+}
 
-	var problems []error
+type aliasNormaliser struct {
+	visited  map[*yaml.Node]bool
+	problems []error
+}
 
-	// ruleSection 标记「我们正处在 rules 列表的某一项里」
+func (w *aliasNormaliser) walk(node *yaml.Node, prefix string) {
 	const ruleSection = "rules[]"
-	visited := map[*yaml.Node]bool{}
-
-	var walk func(node *yaml.Node, prefix string)
-	walk = func(node *yaml.Node, prefix string) {
-		switch node.Kind {
-		case yaml.DocumentNode:
-			for _, child := range node.Content {
-				walk(child, prefix)
-			}
-
-		case yaml.SequenceNode:
-			// rules 下面是序列时，每个元素就是一条规则条目
-			childPrefix := prefix
-			if prefix == "rules" {
-				childPrefix = ruleSection
-			}
-			for _, child := range node.Content {
-				walk(child, childPrefix)
-			}
-
-		case yaml.MappingNode:
-			inRule := prefix == ruleSection
-			// 归一后本层出现过的键，用来发现「别名和规范键都写了」
-			seen := make(map[string]*yaml.Node, len(node.Content)/2)
-			for i := 0; i+1 < len(node.Content); i += 2 {
-				keyNode, valNode := node.Content[i], node.Content[i+1]
-
-				var canonical string
-				if inRule {
-					if c, ok := ruleAliases[keyNode.Value]; ok {
-						canonical = c
-					}
-				} else {
-					path := keyNode.Value
-					if prefix != "" {
-						path = prefix + "." + keyNode.Value
-					}
-					if c, ok := aliases[path]; ok {
-						canonical = lastSegment(c)
-					}
-				}
-
-				// 别名改写后的键名才是本层真正的键。冲突既可能是别名排在已写的
-				// 规范键之后，也可能是规范键排在别名之后，两种都要抓
-				finalName := keyNode.Value
-				if canonical != "" {
-					finalName = canonical
-				}
-				if prev, dup := seen[finalName]; dup {
-					problems = append(problems, fmt.Errorf(
-						"line %d: key %q conflicts with %q on line %d — they mean the same setting; keep only one",
-						keyNode.Line, keyNode.Value, prev.Value, prev.Line))
-					continue
-				}
-				keyNode.Value = finalName
-
-				seen[keyNode.Value] = keyNode
-
-				// 规则里的 pattern 允许写成单个标量，解码成 []string 前先升维
-				if inRule && keyNode.Value == "patterns" && isScalarValue(valNode) {
-					wrapped := &yaml.Node{
-						Kind:    yaml.SequenceNode,
-						Tag:     "!!seq",
-						Line:    valNode.Line,
-						Column:  valNode.Column,
-						Content: []*yaml.Node{valNode},
-					}
-					node.Content[i+1] = wrapped
-					continue
-				}
-
-				if !inRule {
-					path := keyNode.Value
-					if prefix != "" {
-						path = prefix + "." + keyNode.Value
-					}
-					walk(valNode, path)
-				}
-			}
-
-		case yaml.AliasNode:
-			// 别名指向的内容也要归一，否则 `server: *x` 里的 level 不会被改写成 severity
-			if node.Alias != nil && !visited[node.Alias] {
-				visited[node.Alias] = true
-				walk(node.Alias, prefix)
-			}
+	switch node.Kind {
+	case yaml.DocumentNode:
+		for _, child := range node.Content {
+			w.walk(child, prefix)
+		}
+	case yaml.SequenceNode:
+		childPrefix := prefix
+		if prefix == "rules" {
+			childPrefix = ruleSection
+		}
+		for _, child := range node.Content {
+			w.walk(child, childPrefix)
+		}
+	case yaml.MappingNode:
+		w.walkMapping(node, prefix, prefix == ruleSection)
+	case yaml.AliasNode:
+		if node.Alias != nil && !w.visited[node.Alias] {
+			w.visited[node.Alias] = true
+			w.walk(node.Alias, prefix)
 		}
 	}
-	walk(doc, "")
+}
 
-	return problems
+func (w *aliasNormaliser) walkMapping(node *yaml.Node, prefix string, inRule bool) {
+	seen := make(map[string]*yaml.Node, len(node.Content)/2)
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		keyNode, valNode := node.Content[i], node.Content[i+1]
+		finalName := resolveCanonicalKey(keyNode.Value, prefix, inRule)
+		if prev, dup := seen[finalName]; dup {
+			w.problems = append(w.problems, fmt.Errorf(
+				"line %d: key %q conflicts with %q on line %d — they mean the same setting; keep only one",
+				keyNode.Line, keyNode.Value, prev.Value, prev.Line))
+			continue
+		}
+		keyNode.Value = finalName
+		seen[finalName] = keyNode
+
+		if inRule && finalName == "patterns" && isScalarValue(valNode) {
+			node.Content[i+1] = &yaml.Node{
+				Kind: yaml.SequenceNode, Tag: "!!seq",
+				Line: valNode.Line, Column: valNode.Column,
+				Content: []*yaml.Node{valNode},
+			}
+			continue
+		}
+		if !inRule {
+			w.walk(valNode, joinConfigPath(prefix, finalName))
+		}
+	}
+}
+
+func resolveCanonicalKey(raw, prefix string, inRule bool) string {
+	if inRule {
+		if c, ok := ruleAliases[raw]; ok {
+			return c
+		}
+		return raw
+	}
+	if c, ok := aliases[joinConfigPath(prefix, raw)]; ok {
+		return lastSegment(c)
+	}
+	return raw
+}
+
+func joinConfigPath(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+	return prefix + "." + key
 }
 
 // isScalarValue 报告节点是否是一个有值的标量（null 不算，它表示「没写」）
@@ -678,6 +699,13 @@ func (c *Config) normalizeScan(def ScanConfig) {
 	}
 	if c.Scan.Concurrency <= 0 {
 		c.Scan.Concurrency = def.Concurrency
+	}
+
+	if c.Scan.HeavyConcurrency < 0 {
+		c.warn("scan.heavyConcurrency", "%d must not be negative; using %d", c.Scan.HeavyConcurrency, def.HeavyConcurrency)
+	}
+	if c.Scan.HeavyConcurrency <= 0 {
+		c.Scan.HeavyConcurrency = def.HeavyConcurrency
 	}
 
 	if c.Scan.Timeout < 0 {

@@ -59,77 +59,19 @@ func DetectProjectModules(dir string) (primaryLang, primaryKind string, modules 
 		return model.LanguageGo, "", nil
 	}
 
-	ignore := &FileSet{
-		root:    absDir,
-		ignores: readGitignore(absDir, ""),
-	}
-
+	ignore := &FileSet{root: absDir, ignores: readGitignore(absDir, "")}
 	rootLang, rootKind, rootStrong := detectDirStrong(absDir, ignore, "")
 	if rootStrong {
-		modules = append(modules, model.ProjectModule{
-			Path:     ".",
-			Language: rootLang,
-			Kind:     rootKind,
-		})
+		modules = append(modules, model.ProjectModule{Path: ".", Language: rootLang, Kind: rootKind})
 	}
 
-	entries, err := os.ReadDir(absDir)
-	if err == nil {
-		for _, e := range entries {
-			if !e.IsDir() || skipModuleDetectDir(e.Name()) {
-				continue
-			}
-			rel := e.Name()
-			if ignore.matchesIgnoreRules(rel, true) {
-				continue
-			}
-			subAbs := filepath.Join(absDir, rel)
-			subIgnore := extendIgnoreSet(ignore, subAbs, rel)
-
-			lang, kind, ok := detectDirStrong(subAbs, subIgnore, rel)
-			if ok {
-				// 根目录已有强清单时，同语言一级子目录（如 Maven 多模块、Cargo workspace、npm workspace）
-				// 默认由根工具统一处理，不自动拆成重复模块；不同语言子目录则独立成模块
-				if rootStrong && lang == rootLang {
-					continue
-				}
-				modules = append(modules, model.ProjectModule{
-					Path:     rel,
-					Language: lang,
-					Kind:     kind,
-				})
-				continue
-			}
-
-			// 根目录无强清单时，向下再探一层以覆盖 apps/api、services/auth 等常见 Monorepo 容器目录
-			if !rootStrong {
-				modules = append(modules, detectLevel2Modules(subAbs, rel, subIgnore)...)
-			}
-		}
+	entries, readErr := os.ReadDir(absDir)
+	if readErr == nil {
+		modules = append(modules, detectStrongSubdirModules(absDir, entries, ignore, rootStrong, rootLang)...)
 	}
-
 	if len(modules) == 0 {
-		// 无任何强清单时回退到弱信号（无清单的纯 C/C++ 或 PHP 目录）
-		if weakLang, ok := detectDirWeak(absDir, ignore, ""); ok {
-			modules = append(modules, model.ProjectModule{Path: ".", Language: weakLang})
-		} else if err == nil {
-			for _, e := range entries {
-				if !e.IsDir() || skipModuleDetectDir(e.Name()) {
-					continue
-				}
-				rel := e.Name()
-				if ignore.matchesIgnoreRules(rel, true) {
-					continue
-				}
-				subAbs := filepath.Join(absDir, rel)
-				subIgnore := extendIgnoreSet(ignore, subAbs, rel)
-				if weakLang, ok := detectDirWeak(subAbs, subIgnore, rel); ok {
-					modules = append(modules, model.ProjectModule{Path: rel, Language: weakLang})
-				}
-			}
-		}
+		modules = detectWeakFallbackModules(absDir, entries, readErr, ignore)
 	}
-
 	if len(modules) == 0 {
 		return model.LanguageGo, "", nil
 	}
@@ -137,6 +79,52 @@ func DetectProjectModules(dir string) (primaryLang, primaryKind string, modules 
 	sortDetectedModules(modules)
 	primaryLang, primaryKind = pickPrimaryModule(absDir, modules)
 	return primaryLang, primaryKind, modules
+}
+
+func detectStrongSubdirModules(absDir string, entries []os.DirEntry, ignore *FileSet, rootStrong bool, rootLang string) []model.ProjectModule {
+	var modules []model.ProjectModule
+	for _, e := range entries {
+		if !e.IsDir() || skipModuleDetectDir(e.Name()) || ignore.matchesIgnoreRules(e.Name(), true) {
+			continue
+		}
+		rel := e.Name()
+		subAbs := filepath.Join(absDir, rel)
+		subIgnore := extendIgnoreSet(ignore, subAbs, rel)
+
+		if lang, kind, ok := detectDirStrong(subAbs, subIgnore, rel); ok {
+			if rootStrong && lang == rootLang {
+				continue
+			}
+			modules = append(modules, model.ProjectModule{Path: rel, Language: lang, Kind: kind})
+			continue
+		}
+		if !rootStrong {
+			modules = append(modules, detectLevel2Modules(subAbs, rel, subIgnore)...)
+		}
+	}
+	return modules
+}
+
+func detectWeakFallbackModules(absDir string, entries []os.DirEntry, readErr error, ignore *FileSet) []model.ProjectModule {
+	if weakLang, ok := detectDirWeak(absDir, ignore, ""); ok {
+		return []model.ProjectModule{{Path: ".", Language: weakLang}}
+	}
+	if readErr != nil {
+		return nil
+	}
+	var modules []model.ProjectModule
+	for _, e := range entries {
+		if !e.IsDir() || skipModuleDetectDir(e.Name()) || ignore.matchesIgnoreRules(e.Name(), true) {
+			continue
+		}
+		rel := e.Name()
+		subAbs := filepath.Join(absDir, rel)
+		subIgnore := extendIgnoreSet(ignore, subAbs, rel)
+		if weakLang, ok := detectDirWeak(subAbs, subIgnore, rel); ok {
+			modules = append(modules, model.ProjectModule{Path: rel, Language: weakLang})
+		}
+	}
+	return modules
 }
 
 // detectLevel2Modules 扫描一级容器目录下的直接子目录（二级深度）寻找强清单

@@ -32,8 +32,11 @@ backend/internal/web/dist/*
 /.demo-design/
 /.demo-projects/
 
-# Tests are not part of the published tree
+# Tests are not part of the published tree, except the curated CI suite under backend/test/
 *_test.go
+!backend/test/
+!backend/test/**
+!backend/test/**/*_test.go
 *.test.ts
 *.test.js
 *.spec.ts

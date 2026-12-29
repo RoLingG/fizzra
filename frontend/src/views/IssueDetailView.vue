@@ -12,6 +12,7 @@ import { localizeIssueText } from '@/locales/ruleText'
 import { buildFixPrompt } from '@/utils/fixPrompt'
 import FixSuggestion from '@/components/FixSuggestion.vue'
 import IssueAiExplainBlock from '@/components/issue/IssueAiExplainBlock.vue'
+import IssueTriageDialog from '@/components/issue/IssueTriageDialog.vue'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
@@ -21,6 +22,9 @@ const { severityLabel, statusLabel, formatDate, originHint } = useFormat()
 
 const loading = ref(true)
 const issue = ref<Issue | null>(null)
+const triageOpen = ref(false)
+const triageMode = ref<'ignored' | 'false_positive'>('ignored')
+const triageSubmitting = ref(false)
 
 const displayIssue = computed(() =>
   issue.value ? localizeIssueText(issue.value, issue.value.analyzer) : null,
@@ -63,15 +67,31 @@ async function copyFixPrompt() {
   }
 }
 
-async function setStatus(status: 'open' | 'ignored' | 'false_positive') {
+async function setStatus(status: 'open' | 'ignored' | 'false_positive', note?: string) {
   if (!issue.value) return
   try {
-    issue.value = await issueApi.setStatus(issue.value.id, status)
+    issue.value = await issueApi.setStatus(issue.value.id, status, note)
     ElMessage.success(
       status === 'open' ? t('issueDetail.reopened') : t('issueDetail.markedAs', { status: statusLabel(status) }),
     )
   } catch (error) {
     reportError(error, t('errors.updateIssue'))
+  }
+}
+
+function openTriage(mode: 'ignored' | 'false_positive') {
+  triageMode.value = mode
+  triageOpen.value = true
+}
+
+async function confirmTriage(note: string) {
+  if (!issue.value || triageSubmitting.value) return
+  triageSubmitting.value = true
+  try {
+    await setStatus(triageMode.value, note)
+    triageOpen.value = false
+  } finally {
+    triageSubmitting.value = false
   }
 }
 
@@ -173,6 +193,14 @@ onMounted(load)
           <dd>{{ displayIssue.analyzer }}</dd>
           <dt>{{ t('issueDetail.rule') }}</dt>
           <dd>{{ displayIssue.rule }}</dd>
+          <template v-if="displayIssue.triageNote">
+            <dt>{{ t('issue.triageNoteTitle') }}</dt>
+            <dd class="triage-note-text">{{ displayIssue.triageNote }}</dd>
+          </template>
+          <template v-if="displayIssue.triagedAt">
+            <dt>{{ t('issue.triagedAtLabel') }}</dt>
+            <dd>{{ formatDate(displayIssue.triagedAt) }}</dd>
+          </template>
           <dt>{{ t('issueDetail.fingerprint') }}</dt>
           <dd
             class="mono fingerprint"
@@ -197,10 +225,10 @@ onMounted(load)
           <el-button :icon="'CopyDocument'" @click="copyFixPrompt">
             {{ t('issueDetail.copyFixPrompt') }}
           </el-button>
-          <el-button v-if="displayIssue.status === 'open'" @click="setStatus('ignored')">
+          <el-button v-if="displayIssue.status === 'open'" @click="openTriage('ignored')">
             {{ t('issueDetail.ignore') }}
           </el-button>
-          <el-button v-if="displayIssue.status === 'open'" @click="setStatus('false_positive')">
+          <el-button v-if="displayIssue.status === 'open'" @click="openTriage('false_positive')">
             {{ t('issueDetail.falsePositive') }}
           </el-button>
           <el-button v-if="displayIssue.status !== 'open'" type="primary" @click="setStatus('open')">
@@ -208,6 +236,14 @@ onMounted(load)
           </el-button>
         </div>
       </div>
+
+      <IssueTriageDialog
+        v-model:open="triageOpen"
+        :mode="triageMode"
+        :issue="displayIssue"
+        :submitting="triageSubmitting"
+        @confirm="confirmTriage"
+      />
     </template>
 
     <el-empty v-else-if="!loading" :description="t('issueDetail.notFound')" />
@@ -313,6 +349,12 @@ onMounted(load)
 
 .fingerprint {
   cursor: copy;
+}
+
+.triage-note-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
 }
 
 .new-pill {

@@ -19,6 +19,10 @@ type StartAnalysisInput struct {
 	Trigger   string   `json:"trigger"`
 	Branch    string   `json:"branch"`
 	Analyzers []string `json:"analyzers"`
+	// Scope 可选 "full"（默认）或 "changed"（仅扫 Git 变更文件）
+	Scope string `json:"scope"`
+	// BaseRef 当 Scope 为 "changed" 时可选指定对比基线（如 origin/main）
+	BaseRef string `json:"baseRef"`
 }
 
 // StartAnalysis 创建分析记录并把它排入队列
@@ -65,12 +69,26 @@ func (s *Service) StartAnalysis(ctx context.Context, in StartAnalysisInput) (*mo
 		branch = project.Branch
 	}
 
+	scope := in.Scope
+	if scope == "" {
+		if in.BaseRef != "" {
+			scope = model.ScopeChanged
+		} else {
+			scope = model.ScopeFull
+		}
+	}
+	if scope != model.ScopeFull && scope != model.ScopeChanged {
+		return nil, fmt.Errorf("%w: scope must be full or changed", ErrInvalid)
+	}
+
 	analysis := &model.Analysis{
 		ID:        model.NewID("ana"),
 		ProjectID: project.ID,
 		Status:    model.StatusPending,
 		Trigger:   trigger,
 		Branch:    branch,
+		Scope:     scope,
+		BaseRef:   in.BaseRef,
 		Path:      project.LocalPath,
 		Analyzers: names,
 		Progress:  0,

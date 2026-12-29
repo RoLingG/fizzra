@@ -54,6 +54,14 @@ func toolDefinitions() []ToolDef {
 						"items":       map[string]any{"type": "string"},
 						"description": "Optional subset of analyzer names to run (e.g. ['golangci', 'gosec']). Omit to run the project's configured default set.",
 					},
+					"changedOnly": map[string]any{
+						"type":        "boolean",
+						"description": "Optional: restrict scan to Git changed/untracked files (full scan remains the default and authoritative gate).",
+					},
+					"baseRef": map[string]any{
+						"type":        "string",
+						"description": "Optional Git base ref (e.g. 'origin/main') to scope changed-file scanning; implies changedOnly=true.",
+					},
 					"timeoutSeconds": map[string]any{
 						"type":        "integer",
 						"description": "Optional timeout budget in seconds (default 300, max 1800).",
@@ -209,15 +217,18 @@ type scanArgs struct {
 	Path           string   `json:"path"`
 	Project        string   `json:"project"`
 	Analyzers      []string `json:"analyzers"`
+	ChangedOnly    bool     `json:"changedOnly"`
+	BaseRef        string   `json:"baseRef"`
 	TimeoutSeconds int      `json:"timeoutSeconds"`
 }
 
 type issueCounts struct {
-	Total    int `json:"total"`
-	Critical int `json:"critical"`
-	Error    int `json:"error"`
-	Warning  int `json:"warning"`
-	Info     int `json:"info"`
+	Total      int `json:"total"`
+	Critical   int `json:"critical"`
+	Error      int `json:"error"`
+	Warning    int `json:"warning"`
+	Info       int `json:"info"`
+	Suppressed int `json:"suppressed,omitempty"`
 }
 
 type scanToolOutput struct {
@@ -228,6 +239,10 @@ type scanToolOutput struct {
 	Modules          []model.ProjectModule `json:"modules,omitempty"`
 	AnalysisID       string                `json:"analysisId"`
 	Status           string                `json:"status"`
+	Scope            string                `json:"scope,omitempty"`
+	BaseRef          string                `json:"baseRef,omitempty"`
+	ChangedFiles     []string              `json:"changedFiles,omitempty"`
+	ScopeNote        string                `json:"scopeNote,omitempty"`
 	Score            float64               `json:"score"`
 	Grade            string                `json:"grade"`
 	GateStatus       string                `json:"gateStatus"`
@@ -260,9 +275,20 @@ func (s *Server) toolScan(ctx context.Context, raw json.RawMessage) (*scanToolOu
 		}
 	}
 
-	analysis, err := s.runSyncAnalysis(ctx, project, cleanAnalyzers, parseTimeout(args.TimeoutSeconds))
+	scope := model.ScopeFull
+	baseRef := strings.TrimSpace(args.BaseRef)
+	if args.ChangedOnly || baseRef != "" {
+		scope = model.ScopeChanged
+	}
+
+	analysis, err := s.runSyncAnalysisWithScope(ctx, project, cleanAnalyzers, scope, baseRef, parseTimeout(args.TimeoutSeconds))
 	if err != nil {
 		return nil, err
+	}
+
+	scopeNote := ""
+	if analysis.Scope == model.ScopeChanged {
+		scopeNote = "Optional changed-file scan only covers modified Git files and does not replace a full-repository gate scan."
 	}
 
 	return &scanToolOutput{
@@ -273,6 +299,10 @@ func (s *Server) toolScan(ctx context.Context, raw json.RawMessage) (*scanToolOu
 		Modules:          project.EffectiveModules(),
 		AnalysisID:       analysis.ID,
 		Status:           analysis.Status,
+		Scope:            analysis.Scope,
+		BaseRef:          analysis.BaseRef,
+		ChangedFiles:     analysis.ChangedFiles,
+		ScopeNote:        scopeNote,
 		Score:            analysis.Score,
 		Grade:            quality.Grade(analysis.Score),
 		GateStatus:       analysis.GateStatus,
@@ -317,6 +347,7 @@ type issueSummaryItem struct {
 	Line        int            `json:"line"`
 	Column      int            `json:"column,omitempty"`
 	Status      string         `json:"status"`
+	TriageNote  string         `json:"triageNote,omitempty"`
 	IsNew       bool           `json:"isNew"`
 	Origin      string         `json:"origin,omitempty"`
 	HasFix      bool           `json:"hasFix"`
@@ -324,13 +355,14 @@ type issueSummaryItem struct {
 }
 
 type listIssuesOutput struct {
-	AnalysisID  string             `json:"analysisId"`
-	ProjectID   string             `json:"projectId"`
-	ProjectName string             `json:"projectName"`
-	Total       int64              `json:"total"`
-	Limit       int                `json:"limit"`
-	Offset      int                `json:"offset"`
-	Issues      []issueSummaryItem `json:"issues"`
+	AnalysisID      string             `json:"analysisId"`
+	ProjectID       string             `json:"projectId"`
+	ProjectName     string             `json:"projectName"`
+	Total           int64              `json:"total"`
+	SuppressedCount int                `json:"suppressedCount,omitempty"`
+	Limit           int                `json:"limit"`
+	Offset          int                `json:"offset"`
+	Issues          []issueSummaryItem `json:"issues"`
 }
 
 func (s *Server) toolListIssues(ctx context.Context, raw json.RawMessage) (*listIssuesOutput, error) {
@@ -403,13 +435,14 @@ func (s *Server) toolListIssues(ctx context.Context, raw json.RawMessage) (*list
 	}
 
 	return &listIssuesOutput{
-		AnalysisID:  analysis.ID,
-		ProjectID:   project.ID,
-		ProjectName: project.Name,
-		Total:       total,
-		Limit:       limit,
-		Offset:      offset,
-		Issues:      items,
+		AnalysisID:      analysis.ID,
+		ProjectID:       project.ID,
+		ProjectName:     project.Name,
+		Total:           total,
+		SuppressedCount: analysis.SuppressedIssues,
+		Limit:           limit,
+		Offset:          offset,
+		Issues:          items,
 	}, nil
 }
 
@@ -902,12 +935,21 @@ func (s *Server) toolGateStatus(ctx context.Context, raw json.RawMessage) (*gate
 // ---------------------------------------------------------------------------
 
 func (s *Server) runSyncAnalysis(ctx context.Context, project *model.Project, analyzers []string, timeout time.Duration) (*model.Analysis, error) {
+	return s.runSyncAnalysisWithScope(ctx, project, analyzers, model.ScopeFull, "", timeout)
+}
+
+func (s *Server) runSyncAnalysisWithScope(ctx context.Context, project *model.Project, analyzers []string, scope, baseRef string, timeout time.Duration) (*model.Analysis, error) {
+	if scope == "" {
+		scope = model.ScopeFull
+	}
 	analysis := &model.Analysis{
 		ID:        model.NewID("ana"),
 		ProjectID: project.ID,
 		Status:    model.StatusPending,
 		Trigger:   "mcp",
 		Branch:    project.Branch,
+		Scope:     scope,
+		BaseRef:   baseRef,
 		Path:      project.LocalPath,
 		Analyzers: analyzers,
 		StartedAt: time.Now(),
@@ -1267,11 +1309,12 @@ func parseTimeout(seconds int) time.Duration {
 
 func countsFromAnalysis(a *model.Analysis) issueCounts {
 	return issueCounts{
-		Total:    a.TotalIssues,
-		Critical: a.CriticalIssues,
-		Error:    a.ErrorIssues,
-		Warning:  a.WarningIssues,
-		Info:     a.InfoIssues,
+		Total:      a.TotalIssues,
+		Critical:   a.CriticalIssues,
+		Error:      a.ErrorIssues,
+		Warning:    a.WarningIssues,
+		Info:       a.InfoIssues,
+		Suppressed: a.SuppressedIssues,
 	}
 }
 
@@ -1286,6 +1329,7 @@ func toIssueSummary(iss model.Issue) issueSummaryItem {
 		Line:        iss.Line,
 		Column:      iss.Column,
 		Status:      iss.Status,
+		TriageNote:  iss.TriageNote,
 		IsNew:       iss.IsNew,
 		Origin:      iss.Origin,
 		HasFix:      iss.Fix.Before != "" || iss.Fix.After != "",

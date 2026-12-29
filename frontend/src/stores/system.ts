@@ -49,6 +49,12 @@ export const useSystemStore = defineStore('system', () => {
     }
   }
 
+  async function setConcurrency(concurrency: number, heavyConcurrency: number): Promise<SystemInfo> {
+    const next = await systemApi.setConcurrency(concurrency, heavyConcurrency)
+    info.value = next
+    return next
+  }
+
   async function setToolDirs(dirs: string[]): Promise<SystemInfo> {
     const next = await systemApi.setToolDirs(dirs)
     info.value = next
@@ -86,6 +92,7 @@ export const useSystemStore = defineStore('system', () => {
     fetch,
     setInfo,
     setOffline,
+    setConcurrency,
     setToolDirs,
     reprobe,
     setAnalyzerOptions,

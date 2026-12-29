@@ -198,6 +198,24 @@ func (e *Engine) RunAnalysis(ctx context.Context, analysisID string) error {
 	return e.Run(ctx, analysisID)
 }
 
+// runSession 持有单次 Engine.Run 生命周期内的共享上下文，避免阶段辅助函数传递冗长参数列表
+type runSession struct {
+	engine          *Engine
+	runCtx          context.Context
+	analysis        *model.Analysis
+	project         *model.Project
+	projectPath     string
+	scan            config.ScanConfig
+	gate            quality.Gate
+	runner          analyzer.Runner
+	log             *slog.Logger
+	rootFileSet     *analyzer.FileSet
+	changedSet      map[string]struct{}
+	modules         []model.ProjectModule
+	applicableNames []string
+	optionsFn       func(string, string) (string, bool)
+}
+
 // Run 执行 analysisID 所指的那次分析
 func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	analysis, err := e.Data.Analyses().Get(analysisID)
@@ -222,40 +240,10 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 	defer e.clearProgress(analysisID)
 
 	log := e.Log.With("analysis", analysis.ID, "project", project.Name)
-
-	finish := func(a *model.Analysis, runErr error) error {
-		a.FinishedAt = new(time.Now())
-		a.DurationMS = time.Since(started).Milliseconds()
-		a.Progress = 100
-		switch {
-		case runErr == nil:
-			a.Status = model.StatusSuccess
-		case errors.Is(runErr, context.Canceled):
-			// 用户主动停下的和出错的不是一回事，界面要分开显示
-			a.Status = model.StatusCanceled
-			a.Error = ""
-		default:
-			a.Status = model.StatusFailed
-			a.Error = failureDetail(runErr)
-		}
-		e.setProgress(analysisID, project.ID, 100, "done")
-		if err := e.Data.Analyses().Update(a); err != nil {
-			log.Error("failed to persist analysis", "err", err)
-		}
-		// 广播完成事件，界面据此刷新项目状态
-		e.Events.Publish(ScanEvent{
-			Type:       "finished",
-			AnalysisID: analysisID,
-			ProjectID:  project.ID,
-			Status:     a.Status,
-			Progress:   100,
-			Stage:      "done",
-		})
-		return runErr
+	finish := func(runErr error) error {
+		return e.finishAnalysis(analysis, project.ID, started, runErr, log)
 	}
 
-	// 整次运行只取一次配置与门禁快照，中途用户修改系统设置或项目设置时，
-	// 本次扫描仍沿用启动时的口径，修改统一在下次扫描生效
 	scan := e.Cfg.ScanSnapshot()
 	gate, err := e.gateFor(project.ID)
 	if err != nil {
@@ -263,86 +251,183 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		gate = quality.DefaultGate()
 	}
 
-	// 整次运行的预算，卡住的外部工具不能长期占用 worker
 	runCtx, cancel := context.WithTimeout(ctx, scan.Timeout)
 	defer cancel()
 
-	e.setProgress(analysisID, project.ID, 5, "preparing sources")
-	projectPath, err := e.prepareSources(runCtx, project, log)
-	if err != nil {
-		return finish(analysis, fmt.Errorf("prepare sources: %w", err))
-	}
-	analysis.Path = projectPath
-
-	e.setProgress(analysisID, project.ID, 10, "indexing files")
-	rootFileSet, err := analyzer.NewFileSetWithIgnores(projectPath, project.IgnorePaths)
-	if err != nil {
-		return finish(analysis, fmt.Errorf("index project files: %w", err))
-	}
-	log.Info("project indexed", "files", len(rootFileSet.All()))
-
-	runner := analyzer.NewExecRunner(e.Log, scan.PerToolTimeout)
-	modules := project.EffectiveModules()
-
-	applicableNames, excluded, err := e.resolveModulesAnalyzers(scan, analysis, modules)
-	if err != nil {
-		// 记下为什么什么都没跑。只返回错误会把分析标为失败却丢掉细节，而没有原因的
-		// 失败与崩溃无法区分。读者需要知道分析器存在，只是都不适用于当前项目的语言
-		if skipped := e.skippedForModules(modules); len(skipped) > 0 {
-			analysis.Incomplete = true
-			analysis.NoAnalyzerRan = true
-			analysis.SkippedAnalyzers = skipped
-			reasons := make([]string, len(skipped))
-			for i, name := range skipped {
-				reasons[i] = name + ": " + err.Error()
-			}
-			analysis.SkipReasons = reasons
-		}
-		return finish(analysis, err)
+	sess := &runSession{
+		engine:    e,
+		runCtx:    runCtx,
+		analysis:  analysis,
+		project:   project,
+		scan:      scan,
+		gate:      gate,
+		runner:    analyzer.NewExecRunner(e.Log, scan.PerToolTimeout),
+		log:       log,
+		modules:   project.EffectiveModules(),
+		optionsFn: scanOptionsLookup(scan),
 	}
 
-	tasks, multiModule, err := e.buildAnalyzerTasks(
-		runCtx, project, projectPath, rootFileSet, runner, scan, modules, applicableNames, log,
-	)
+	return finish(sess.execute(started))
+}
+
+func (rs *runSession) execute(started time.Time) error {
+	e := rs.engine
+	e.setProgress(rs.analysis.ID, rs.project.ID, 5, "preparing sources")
+	projectPath, err := e.prepareSources(rs.runCtx, rs.project, rs.log)
 	if err != nil {
-		return finish(analysis, err)
+		return fmt.Errorf("prepare sources: %w", err)
+	}
+	rs.projectPath = projectPath
+	rs.analysis.Path = projectPath
+
+	e.setProgress(rs.analysis.ID, rs.project.ID, 10, "indexing files")
+	if err := rs.indexFiles(); err != nil {
+		return err
 	}
 
-	allLangs := uniqueModuleLanguages(modules)
+	applicableNames, excluded, err := e.resolveModulesAnalyzers(rs.scan, rs.analysis, rs.modules)
+	if err != nil {
+		e.markNoApplicableAnalyzers(rs.analysis, rs.modules, err)
+		return err
+	}
+	rs.applicableNames = applicableNames
+
+	tasks, multiModule, err := rs.buildTasks()
+	if err != nil {
+		return err
+	}
+
+	allLangs := uniqueModuleLanguages(rs.modules)
 	results, metrics, timings, droppedTests := e.runTasks(
-		runCtx, projectPath, scan, tasks, multiModule, project.IgnoreTests, allLangs, analysisID, project.ID,
+		rs.runCtx, rs.projectPath, rs.scan, tasks, multiModule, rs.project.IgnoreTests, allLangs, rs.analysis.ID, rs.project.ID,
 	)
-
-	// 取消或超时后不再往下走。分析器把 ctx 错误记在自己身上，但那只是
-	// 「这个分析器失败了」，整次运行还得自己认领，否则取消会被记成成功
-	if err := runCtx.Err(); err != nil {
-		return finish(analysis, err)
+	if err := rs.runCtx.Err(); err != nil {
+		return err
 	}
 
-	// 被语言过滤掉的名字并入 results，下面的跳过统计只需遍历一份列表。
-	// 它们标记为 Skipped 且不携带发现，不影响评分和问题列表
 	results = append(results, excluded...)
+	e.setProgress(rs.analysis.ID, rs.project.ID, 80, "saving results")
 
-	e.setProgress(analysisID, project.ID, 80, "saving results")
+	records, truncated, err := rs.persistIssues(results, droppedTests)
+	if err != nil {
+		return err
+	}
+
+	e.setProgress(rs.analysis.ID, rs.project.ID, 92, "scoring")
+	scoreResult, gateResult := rs.scoreAndApplyGate(records, metrics, timings, results)
+	skippedCount := e.applyAnalyzerOutcomes(rs.analysis, results, &gateResult, rs.log)
+
+	rs.log.Info("analysis complete",
+		"score", scoreResult.Score,
+		"grade", scoreResult.Grade,
+		"issues", len(records),
+		"gate", gateResult.Status,
+		"incomplete", rs.analysis.Incomplete,
+		"skipped", skippedCount,
+		"modules", len(rs.modules),
+		"duration", time.Since(started).Round(time.Millisecond),
+		"truncated", truncated,
+	)
+	return nil
+}
+
+func (e *Engine) finishAnalysis(a *model.Analysis, projectID string, started time.Time, runErr error, log *slog.Logger) error {
+	a.FinishedAt = new(time.Now())
+	a.DurationMS = time.Since(started).Milliseconds()
+	a.Progress = 100
+	switch {
+	case runErr == nil:
+		a.Status = model.StatusSuccess
+	case errors.Is(runErr, context.Canceled):
+		a.Status = model.StatusCanceled
+		a.Error = ""
+	default:
+		a.Status = model.StatusFailed
+		a.Error = failureDetail(runErr)
+	}
+	e.setProgress(a.ID, projectID, 100, "done")
+	if err := e.Data.Analyses().Update(a); err != nil {
+		log.Error("failed to persist analysis", "err", err)
+	}
+	e.Events.Publish(ScanEvent{
+		Type:       "finished",
+		AnalysisID: a.ID,
+		ProjectID:  projectID,
+		Status:     a.Status,
+		Progress:   100,
+		Stage:      "done",
+	})
+	return runErr
+}
+
+func (rs *runSession) indexFiles() error {
+	rootFileSet, err := analyzer.NewFileSetWithIgnores(rs.projectPath, rs.project.IgnorePaths)
+	if err != nil {
+		return fmt.Errorf("index project files: %w", err)
+	}
+	if rs.analysis.Scope != model.ScopeChanged {
+		rs.rootFileSet = rootFileSet
+		rs.log.Info("project indexed", "files", len(rootFileSet.All()))
+		return nil
+	}
+
+	changedFiles, gitErr := analyzer.CollectGitChangedFiles(rs.runCtx, rs.projectPath, rs.analysis.BaseRef, rs.runner)
+	if gitErr != nil {
+		return gitErr
+	}
+	rs.analysis.ChangedFiles = changedFiles
+	changedSet := make(map[string]struct{}, len(changedFiles))
+	for _, f := range changedFiles {
+		changedSet[f] = struct{}{}
+	}
+	rs.changedSet = changedSet
+	rs.rootFileSet = rootFileSet.FilterToPaths(changedSet)
+	rs.log.Info("scoped to git changed files", "changed", len(changedFiles), "matched", len(rs.rootFileSet.All()))
+	return nil
+}
+
+func (e *Engine) markNoApplicableAnalyzers(analysis *model.Analysis, modules []model.ProjectModule, err error) {
+	skipped := e.skippedForModules(modules)
+	if len(skipped) == 0 {
+		return
+	}
+	analysis.Incomplete = true
+	analysis.NoAnalyzerRan = true
+	analysis.SkippedAnalyzers = skipped
+	reasons := make([]string, len(skipped))
+	for i, name := range skipped {
+		reasons[i] = name + ": " + err.Error()
+	}
+	analysis.SkipReasons = reasons
+}
+
+func (rs *runSession) persistIssues(results []analyzer.AnalysisResult, droppedTests int) ([]model.Issue, bool, error) {
+	e := rs.engine
 	merged := analyzer.Aggregate(results)
 	beforeIgnored := len(merged)
-	merged = analyzer.FilterOutIgnoredIssues(rootFileSet, merged)
+	merged = analyzer.FilterOutIgnoredIssues(rs.rootFileSet, merged)
 	if dropped := beforeIgnored - len(merged); dropped > 0 {
-		log.Info("filtered issues in ignored paths", "dropped", dropped)
+		rs.log.Info("filtered issues in ignored paths", "dropped", dropped)
+	}
+	if len(rs.changedSet) > 0 {
+		merged = analyzer.FilterToChangedIssues(merged, rs.changedSet)
 	}
 	if droppedTests > 0 {
-		log.Info("filtered issues in test files", "dropped", droppedTests)
+		rs.log.Info("filtered issues in test files", "dropped", droppedTests)
 	}
 
-	// 落库前对照项目历史标记新增与既有
-	baseline, err := e.Data.Issues().FingerprintsByProject(project.ID, 20)
+	baseline, err := e.Data.Issues().FingerprintsByProject(rs.project.ID, 20)
 	if err != nil {
-		log.Warn("could not load issue baseline", "err", err)
+		rs.log.Warn("could not load issue baseline", "err", err)
 		baseline = map[string]struct{}{}
 	}
+	triaged, err := e.Data.Issues().LatestTriagedByProject(rs.project.ID)
+	if err != nil {
+		rs.log.Warn("could not load triaged issue states", "err", err)
+		triaged = map[string]store.TriagedState{}
+	}
 
-	// 非正的上限表示不限制，Engine 也可能被直接构造而不经过 config.Load
-	maxIssues := scan.MaxIssues
+	maxIssues := rs.scan.MaxIssues
 	truncated := maxIssues > 0 && len(merged) > maxIssues
 	if truncated {
 		merged = merged[:maxIssues]
@@ -350,70 +435,65 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 
 	records := make([]model.Issue, 0, len(merged))
 	for _, issue := range merged {
-		records = append(records, e.toRecord(issue, analysis, project, baseline))
+		records = append(records, e.toRecord(issue, rs.analysis, rs.project, baseline, triaged))
 	}
 	if err := e.Data.Issues().BatchCreate(records); err != nil {
-		return finish(analysis, fmt.Errorf("save issues: %w", err))
+		return nil, false, fmt.Errorf("save issues: %w", err)
 	}
+	return records, truncated, nil
+}
 
-	e.setProgress(analysisID, project.ID, 92, "scoring")
-
-	// 传递依赖的发现默认不计入评分，是否放行由各分析器的 scoredTransitive 决定。
-	// 命令行走的是同一个函数，两条路径因此给出同一个分数
+func (rs *runSession) scoreAndApplyGate(
+	records []model.Issue,
+	metrics model.Metrics,
+	timings model.AnalyzerTimings,
+	results []analyzer.AnalysisResult,
+) (quality.Result, quality.GateResult) {
+	e := rs.engine
 	scoredIssues := quality.ScoredIssues(records, func(name string) bool {
-		flag, err := scan.ScanFlag(name, "scoredTransitive", false)
+		flag, err := rs.scan.ScanFlag(name, "scoredTransitive", false)
 		return err == nil && flag
 	})
-
-	scoreInput := quality.Input{
-		Issues:  scoredIssues,
-		Metrics: metrics,
-		Loc:     metrics.CodeLines,
-	}
+	scoreInput := quality.Input{Issues: scoredIssues, Metrics: metrics, Loc: metrics.CodeLines}
 	scoreResult := quality.Score(scoreInput, quality.DefaultWeights(), quality.DefaultThresholds())
+	gateResult := quality.Evaluate(rs.gate, scoreResult, scoreInput)
 
-	gateResult := quality.Evaluate(gate, scoreResult, scoreInput)
-
-	analysis.Metrics = metrics
-	analysis.AnalyzerTimings = timings
-	analysis.Score = scoreResult.Score
-	analysis.GateStatus = gateResult.Status
-	analysis.GateReason = gateResult.Reason
-	analysis.TotalIssues = len(records)
-	analysis.CriticalIssues = countSeverity(records, model.SeverityCritical)
-	analysis.ErrorIssues = countSeverity(records, model.SeverityError)
-	analysis.WarningIssues = countSeverity(records, model.SeverityWarning)
-	analysis.InfoIssues = countSeverity(records, model.SeverityInfo)
-	analysis.Analyzers = applicableNames
-
-	// 运行本身成功时，Error 字段兼作诊断通道，记录被跳过的分析器
+	activeCount, suppressedCount := countByTriageState(records)
+	rs.analysis.Metrics = metrics
+	rs.analysis.AnalyzerTimings = timings
+	rs.analysis.Score = scoreResult.Score
+	rs.analysis.GateStatus = gateResult.Status
+	rs.analysis.GateReason = gateResult.Reason
+	rs.analysis.TotalIssues = activeCount
+	rs.analysis.SuppressedIssues = suppressedCount
+	rs.analysis.CriticalIssues = countOpenSeverity(records, model.SeverityCritical)
+	rs.analysis.ErrorIssues = countOpenSeverity(records, model.SeverityError)
+	rs.analysis.WarningIssues = countOpenSeverity(records, model.SeverityWarning)
+	rs.analysis.InfoIssues = countOpenSeverity(records, model.SeverityInfo)
+	rs.analysis.Analyzers = rs.applicableNames
 	if diag := summarizeDiagnostics(results); diag != "" {
-		analysis.Error = diag
+		rs.analysis.Error = diag
 	}
-
-	if err := e.Data.Projects().SetLastAnalysis(project.ID, analysis.ID); err != nil {
-		log.Warn("could not update project last analysis", "err", err)
-	}
-
-	// 启动之后报错的分析器与没装工具不同，它的发现缺失，评分因证据不足而被抬高，
-	// 这时报通过比不报更糟。已经开始失败的门禁保持原状态与原因，否决只作用于通过
-	var failed []string
-	var reasons []string
-	var logParts []string
-	for _, r := range results {
-		if r.Err == nil {
-			continue
+	if rs.analysis.Scope != model.ScopeChanged {
+		if err := e.Data.Projects().SetLastAnalysis(rs.project.ID, rs.analysis.ID); err != nil {
+			rs.log.Warn("could not update project last analysis", "err", err)
 		}
-		failed = append(failed, r.Analyzer)
-		reasons = append(reasons, r.Err.Error())
-		logParts = append(logParts, fmt.Sprintf("%s: %v", r.Analyzer, r.Err))
 	}
+	return scoreResult, gateResult
+}
+
+func (e *Engine) applyAnalyzerOutcomes(
+	analysis *model.Analysis,
+	results []analyzer.AnalysisResult,
+	gateResult *quality.GateResult,
+	log *slog.Logger,
+) int {
+	failed, reasons, logParts := collectFailedAnalyzers(results)
 	if len(failed) > 0 {
 		analysis.Incomplete = true
 		analysis.FailedAnalyzers = failed
 		analysis.FailureReasons = reasons
 		log.Warn("some analyzers failed", "failures", strings.Join(logParts, "; "))
-
 		if gateResult.Passed {
 			gateResult.Passed = false
 			gateResult.Status = model.GateFailed
@@ -425,18 +505,36 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 		}
 	}
 
-	// 把每个分析器的结局归成三类：失败、跳过、完成
-	//
-	// 失败说明分析器坏了，跳过说明它正确地退出了，完成才可能算作检查过代码。
-	// 指标分析器度量规模与重复度，找不出缺陷，所以单独归到 measured
-	var skipped []string
-	var skipReasons []string
-	inspected, measured := 0, 0
-	completed := 0
+	skipped, skipReasons, inspected, measured, completed := classifyNonFailedAnalyzers(results)
+	analysis.AnalyzersCompleted = completed
+	if len(skipped) > 0 {
+		analysis.SkippedAnalyzers = skipped
+		analysis.SkipReasons = skipReasons
+		analysis.SkippedTools = dedupeTools(results)
+	}
+
+	if inspected == 0 && len(skipped) > 0 && len(failed) == 0 {
+		applyNoAnalyzerRanVeto(analysis, skipped, measured, gateResult, log)
+	}
+	return len(skipped)
+}
+
+func collectFailedAnalyzers(results []analyzer.AnalysisResult) (failed, reasons, logParts []string) {
+	for _, r := range results {
+		if r.Err == nil {
+			continue
+		}
+		failed = append(failed, r.Analyzer)
+		reasons = append(reasons, r.Err.Error())
+		logParts = append(logParts, fmt.Sprintf("%s: %v", r.Analyzer, r.Err))
+	}
+	return failed, reasons, logParts
+}
+
+func classifyNonFailedAnalyzers(results []analyzer.AnalysisResult) (skipped, skipReasons []string, inspected, measured, completed int) {
 	for _, r := range results {
 		switch {
 		case r.Err != nil:
-			// 失败的不算检查过，它没有产生可信的结论
 			continue
 		case r.Skipped:
 			skipped = append(skipped, r.Analyzer)
@@ -452,75 +550,43 @@ func (e *Engine) Run(ctx context.Context, analysisID string) error {
 			}
 		}
 	}
-	// 只数成功跑完的，CI 的 --allow-skipped 靠它区分「度量跑了、检查跳过了」和「一个都没跑」
-	analysis.AnalyzersCompleted = completed
-
-	// 每次扫描都记录跳过，否则漏掉半数检查的扫描与跑全了却没问题的无法区分
-	if len(skipped) > 0 {
-		analysis.SkippedAnalyzers = skipped
-		analysis.SkipReasons = skipReasons
-		analysis.SkippedTools = dedupeTools(results)
-	}
-
-	// 没有任何分析器去找过问题，评分就不可信
-	//
-	// 有分析器失败时走上面那段，那里说的是「哪个分析器坏了」，读者要做的准备不同
-	if inspected == 0 && len(skipped) > 0 && len(failed) == 0 {
-		analysis.Incomplete = true
-		analysis.NoAnalyzerRan = true
-		log.Warn("no analyzer inspected the code", "skipped", strings.Join(skipped, ", "), "measuring", measured)
-
-		if gateResult.Passed && measured == 0 {
-			// 什么都没跑，分数没有依据
-			gateResult.Passed = false
-			gateResult.Status = model.GateFailed
-			gateResult.Reason = fmt.Sprintf(
-				"no analyzer ran, so nothing was checked and the score means nothing. "+
-					"%d analyzer(s) skipped: %s",
-				len(skipped), firstFailureDetail(skipped))
-			analysis.GateStatus = gateResult.Status
-			analysis.GateReason = gateResult.Reason
-		} else if gateResult.Passed {
-			// 有度量没有检查，分数只反映规模，不构成通过结论
-			gateResult.Passed = false
-			gateResult.Status = model.GateFailed
-			gateResult.Reason = fmt.Sprintf(
-				"no analyzer inspected the code, so this score reflects size and duplication only — "+
-					"no bug, security or style check ran. %d analyzer(s) skipped: %s",
-				len(skipped), firstFailureDetail(skipped))
-			analysis.GateStatus = gateResult.Status
-			analysis.GateReason = gateResult.Reason
-		}
-	}
-
-	log.Info("analysis complete",
-		"score", scoreResult.Score,
-		"grade", scoreResult.Grade,
-		"issues", len(records),
-		"gate", gateResult.Status,
-		"incomplete", analysis.Incomplete,
-		"skipped", len(skipped),
-		"modules", len(modules),
-		"duration", time.Since(started).Round(time.Millisecond),
-		"truncated", truncated,
-	)
-
-	return finish(analysis, nil)
+	return skipped, skipReasons, inspected, measured, completed
 }
 
-// buildAnalyzerTasks 按单模块或多模块布局构造本次扫描的全部执行单元
-func (e *Engine) buildAnalyzerTasks(
-	runCtx context.Context,
-	project *model.Project,
-	projectPath string,
-	rootFileSet *analyzer.FileSet,
-	runner analyzer.Runner,
-	scan config.ScanConfig,
-	modules []model.ProjectModule,
-	applicableNames []string,
-	log *slog.Logger,
-) ([]analyzerTask, bool, error) {
-	optionsFn := func(analyzerName, key string) (string, bool) {
+func applyNoAnalyzerRanVeto(analysis *model.Analysis, skipped []string, measured int, gateResult *quality.GateResult, log *slog.Logger) {
+	analysis.Incomplete = true
+	analysis.NoAnalyzerRan = true
+	log.Warn("no analyzer inspected the code", "skipped", strings.Join(skipped, ", "), "measuring", measured)
+	if !gateResult.Passed {
+		return
+	}
+	gateResult.Passed = false
+	gateResult.Status = model.GateFailed
+	if measured == 0 {
+		gateResult.Reason = fmt.Sprintf(
+			"no analyzer ran, so nothing was checked and the score means nothing. %d analyzer(s) skipped: %s",
+			len(skipped), firstFailureDetail(skipped))
+	} else {
+		gateResult.Reason = fmt.Sprintf(
+			"no analyzer inspected the code, so this score reflects size and duplication only — no bug, security or style check ran. %d analyzer(s) skipped: %s",
+			len(skipped), firstFailureDetail(skipped))
+	}
+	analysis.GateStatus = gateResult.Status
+	analysis.GateReason = gateResult.Reason
+}
+
+// buildTasks 按单模块或多模块布局构造本次扫描的全部执行单元
+func (rs *runSession) buildTasks() ([]analyzerTask, bool, error) {
+	if len(rs.modules) == 1 && (rs.modules[0].Path == "" || rs.modules[0].Path == ".") {
+		tasks, err := rs.buildSingleModuleTasks(rs.modules[0])
+		return tasks, false, err
+	}
+	tasks, err := rs.buildMultiModuleTasks()
+	return tasks, len(rs.modules) > 1, err
+}
+
+func scanOptionsLookup(scan config.ScanConfig) func(string, string) (string, bool) {
+	return func(analyzerName, key string) (string, bool) {
 		opts, ok := scan.AnalyzerOptions[analyzerName]
 		if !ok {
 			return "", false
@@ -528,148 +594,127 @@ func (e *Engine) buildAnalyzerTasks(
 		value, ok := opts[key]
 		return value, ok
 	}
+}
 
-	// 单模块且指向根目录时沿用极简路径，零额外目录遍历
-	if len(modules) == 1 && (modules[0].Path == "" || modules[0].Path == ".") {
-		mod := modules[0]
-		ruleEng, err := e.ruleEngineForLanguage(mod.Language)
-		if err != nil {
-			return nil, false, err
-		}
-		actx := &analyzer.Context{
-			Context:         runCtx,
-			ProjectPath:     projectPath,
-			ProjectName:     project.Name,
-			ProjectKind:     mod.Kind,
-			ProjectLanguage: mod.Language,
-			Root:            e.Cfg.Workspace.Root,
-			Log:             log,
-			ToolTimeout:     scan.PerToolTimeout,
-			Runner:          runner,
-			Files:           rootFileSet,
-			Offline:         scan.Offline,
-			IgnoreTests:     project.IgnoreTests,
-			Options:         optionsFn,
-		}
-		if ruleEng != nil {
-			actx.Rules = ruleAdapter{inner: ruleEng}
-		}
-
-		instances, err := e.Registry.New(applicableNames)
-		if err != nil {
-			return nil, false, fmt.Errorf("resolve analyzers: %w", err)
-		}
-		tasks := make([]analyzerTask, 0, len(instances))
-		for _, a := range instances {
-			tasks = append(tasks, analyzerTask{
-				analyzer: a,
-				actx:     actx,
-				modPath:  ".",
-				modLang:  mod.Language,
-			})
-		}
-		return tasks, false, nil
+func (rs *runSession) newAnalyzerContext(dir, lang, kind string, files *analyzer.FileSet, log *slog.Logger) (*analyzer.Context, error) {
+	ruleEng, err := rs.engine.ruleEngineForLanguage(lang)
+	if err != nil {
+		return nil, err
 	}
-
-	// 多模块或单子目录模块：跨语言基础设施分析器在仓库根跑一次，各语言分析器、custom 与 metrics 按模块跑
-	rootActx := &analyzer.Context{
-		Context:         runCtx,
-		ProjectPath:     projectPath,
-		ProjectName:     project.Name,
-		ProjectKind:     project.Kind,
-		ProjectLanguage: project.Language,
-		Root:            e.Cfg.Workspace.Root,
+	actx := &analyzer.Context{
+		Context:         rs.runCtx,
+		ProjectPath:     dir,
+		ProjectName:     rs.project.Name,
+		ProjectKind:     kind,
+		ProjectLanguage: lang,
+		Root:            rs.engine.Cfg.Workspace.Root,
 		Log:             log,
-		ToolTimeout:     scan.PerToolTimeout,
-		Runner:          runner,
-		Files:           rootFileSet,
-		Offline:         scan.Offline,
-		IgnoreTests:     project.IgnoreTests,
-		Options:         optionsFn,
+		ToolTimeout:     rs.scan.PerToolTimeout,
+		Runner:          rs.runner,
+		Files:           files,
+		Offline:         rs.scan.Offline,
+		IgnoreTests:     rs.project.IgnoreTests,
+		Options:         rs.optionsFn,
+	}
+	if ruleEng != nil {
+		actx.Rules = ruleAdapter{inner: ruleEng}
+	}
+	return actx, nil
+}
+
+func (rs *runSession) buildSingleModuleTasks(mod model.ProjectModule) ([]analyzerTask, error) {
+	actx, err := rs.newAnalyzerContext(rs.projectPath, mod.Language, mod.Kind, rs.rootFileSet, rs.log)
+	if err != nil {
+		return nil, err
+	}
+	instances, err := rs.engine.Registry.New(rs.applicableNames)
+	if err != nil {
+		return nil, fmt.Errorf("resolve analyzers: %w", err)
+	}
+	tasks := make([]analyzerTask, 0, len(instances))
+	for _, a := range instances {
+		tasks = append(tasks, analyzerTask{analyzer: a, actx: actx, modPath: ".", modLang: mod.Language})
+	}
+	return tasks, nil
+}
+
+func (rs *runSession) buildMultiModuleTasks() ([]analyzerTask, error) {
+	rootActx := &analyzer.Context{
+		Context: rs.runCtx, ProjectPath: rs.projectPath, ProjectName: rs.project.Name,
+		ProjectKind: rs.project.Kind, ProjectLanguage: rs.project.Language,
+		Root: rs.engine.Cfg.Workspace.Root, Log: rs.log, ToolTimeout: rs.scan.PerToolTimeout,
+		Runner: rs.runner, Files: rs.rootFileSet, Offline: rs.scan.Offline,
+		IgnoreTests: rs.project.IgnoreTests, Options: rs.optionsFn,
 	}
 
+	probes, err := rs.engine.Registry.New(rs.applicableNames)
+	if err != nil {
+		return nil, fmt.Errorf("resolve analyzers: %w", err)
+	}
 	var tasks []analyzerTask
 	rootHandled := make(map[string]bool)
-
-	probes, err := e.Registry.New(applicableNames)
-	if err != nil {
-		return nil, true, fmt.Errorf("resolve analyzers: %w", err)
-	}
 	for _, a := range probes {
 		if isRootScopedAnalyzer(a) {
 			rootHandled[a.Name()] = true
-			tasks = append(tasks, analyzerTask{
-				analyzer: a,
-				actx:     rootActx,
-				modPath:  ".",
-				isRoot:   true,
-			})
+			tasks = append(tasks, analyzerTask{analyzer: a, actx: rootActx, modPath: ".", isRoot: true})
 		}
 	}
 
-	for _, mod := range modules {
-		modAbs := projectPath
-		if mod.Path != "" && mod.Path != "." {
-			modAbs = filepath.Join(projectPath, filepath.FromSlash(mod.Path))
+	for _, mod := range rs.modules {
+		modTasks, modErr := rs.buildOneModuleTasks(mod, rootHandled)
+		if modErr != nil {
+			return nil, modErr
 		}
-		excludes := excludeSubdirsFor(mod.Path, modules)
-		var modFiles *analyzer.FileSet
-		if (mod.Path == "" || mod.Path == ".") && len(excludes) == 0 {
-			modFiles = rootFileSet
-		} else {
-			modFiles, err = analyzer.NewSubFileSet(projectPath, mod.Path, project.IgnorePaths, excludes)
-			if err != nil {
-				return nil, true, fmt.Errorf("index module %q: %w", mod.Path, err)
-			}
-		}
+		tasks = append(tasks, modTasks...)
+	}
+	return tasks, nil
+}
 
-		ruleEng, err := e.ruleEngineForLanguage(mod.Language)
-		if err != nil {
-			return nil, true, err
-		}
-
-		modLog := log.With("module", mod.Path, "language", mod.Language)
-		modActx := &analyzer.Context{
-			Context:         runCtx,
-			ProjectPath:     modAbs,
-			ProjectName:     project.Name,
-			ProjectKind:     mod.Kind,
-			ProjectLanguage: mod.Language,
-			Root:            e.Cfg.Workspace.Root,
-			Log:             modLog,
-			ToolTimeout:     scan.PerToolTimeout,
-			Runner:          runner,
-			Files:           modFiles,
-			Offline:         scan.Offline,
-			IgnoreTests:     project.IgnoreTests,
-			Options:         optionsFn,
-		}
-		if ruleEng != nil {
-			modActx.Rules = ruleAdapter{inner: ruleEng}
-		}
-
-		for _, name := range applicableNames {
-			if rootHandled[name] {
-				continue
-			}
-			// 每个模块必须拿到全新实例（例如 MetricsAnalyzer 内部持有单次运行快照）
-			inst, err := e.Registry.New([]string{name})
-			if err != nil || len(inst) == 0 {
-				continue
-			}
-			if !analyzer.AppliesToProject(inst[0], mod.Language, mod.Kind) {
-				continue
-			}
-			tasks = append(tasks, analyzerTask{
-				analyzer: inst[0],
-				actx:     modActx,
-				modPath:  mod.Path,
-				modLang:  mod.Language,
-			})
-		}
+func (rs *runSession) buildOneModuleTasks(mod model.ProjectModule, rootHandled map[string]bool) ([]analyzerTask, error) {
+	modAbs := rs.projectPath
+	if mod.Path != "" && mod.Path != "." {
+		modAbs = filepath.Join(rs.projectPath, filepath.FromSlash(mod.Path))
+	}
+	modFiles, err := rs.resolveModuleFileSet(mod.Path, excludeSubdirsFor(mod.Path, rs.modules))
+	if err != nil {
+		return nil, err
+	}
+	if len(rs.changedSet) > 0 && len(modFiles.All()) == 0 {
+		return nil, nil
 	}
 
-	return tasks, len(modules) > 1, nil
+	modLog := rs.log.With("module", mod.Path, "language", mod.Language)
+	modActx, err := rs.newAnalyzerContext(modAbs, mod.Language, mod.Kind, modFiles, modLog)
+	if err != nil {
+		return nil, err
+	}
+
+	var tasks []analyzerTask
+	for _, name := range rs.applicableNames {
+		if rootHandled[name] {
+			continue
+		}
+		inst, instErr := rs.engine.Registry.New([]string{name})
+		if instErr != nil || len(inst) == 0 || !analyzer.AppliesToProject(inst[0], mod.Language, mod.Kind) {
+			continue
+		}
+		tasks = append(tasks, analyzerTask{analyzer: inst[0], actx: modActx, modPath: mod.Path, modLang: mod.Language})
+	}
+	return tasks, nil
+}
+
+func (rs *runSession) resolveModuleFileSet(modPath string, excludes []string) (*analyzer.FileSet, error) {
+	if (modPath == "" || modPath == ".") && len(excludes) == 0 {
+		return rs.rootFileSet, nil
+	}
+	modFiles, err := analyzer.NewSubFileSet(rs.projectPath, modPath, rs.project.IgnorePaths, excludes)
+	if err != nil {
+		return nil, fmt.Errorf("index module %q: %w", modPath, err)
+	}
+	if len(rs.changedSet) > 0 {
+		modFiles = modFiles.FilterToPaths(rs.changedSet)
+	}
+	return modFiles, nil
 }
 
 // failureDetail 返回给用户看的失败说明
@@ -684,7 +729,7 @@ func failureDetail(err error) string {
 	return err.Error()
 }
 
-// runTasks 按预估耗时降序（LPT）和配置的并发度并行执行分析器任务，
+// runTasks 按预估耗时降序（LPT）、全局并发上限与资源组限流并行执行分析器任务，
 // 返回规整后的结果、聚合指标、各分析器耗时明细和过滤掉的测试问题数
 //
 // 指标分析器通过访问器暴露输出而不是产出问题，所以在它跑完的那次调用里顺手取走并重映射路径
@@ -701,14 +746,11 @@ func (e *Engine) runTasks(
 	if len(tasks) == 0 {
 		return nil, model.Metrics{}, nil, 0
 	}
-	concurrency := max(scan.Concurrency, 1)
 
-	sem := make(chan struct{}, concurrency)
 	rawResults := make([]taskResult, len(tasks))
 	rawMetrics := make([]analyzer.MetricsSnapshot, len(tasks))
 	rawTimings := make([]model.AnalyzerTiming, len(tasks))
 
-	var wg sync.WaitGroup
 	var done int
 	var mu sync.Mutex
 	var droppedTests atomic.Int64
@@ -722,116 +764,135 @@ func (e *Engine) runTasks(
 		e.setProgress(analysisID, projectID, percent, label)
 	}
 
-	// 在主循环按 LPT 顺序先占信号量再起协程，确保最慢的分析器第一时间开跑
-	for _, idx := range scheduleOrder(tasks) {
-		task := tasks[idx]
-		stageName := task.analyzer.Name()
-		if multiModule && task.modPath != "" && task.modPath != "." {
-			stageName = task.analyzer.Name() + " (" + task.modPath + ")"
+	taskStageLabel := func(t analyzerTask) string {
+		if multiModule && t.modPath != "" && t.modPath != "." {
+			return t.analyzer.Name() + " (" + t.modPath + ")"
 		}
+		return t.analyzer.Name()
+	}
 
-		select {
-		case sem <- struct{}{}:
-		case <-runCtx.Done():
+	sched := newTaskScheduler(
+		runCtx,
+		tasks,
+		scan,
+		func(idx int, t analyzerTask) {
+			tr, snap, timing, dropped := executeAnalyzerTask(t, repoRoot, multiModule, ignoreTests, allLangs)
+			if dropped > 0 {
+				droppedTests.Add(int64(dropped))
+			}
+			rawMetrics[idx] = snap
+			rawTimings[idx] = timing
+			rawResults[idx] = tr
+			advance(taskStageLabel(t))
+		},
+		func(idx int, t analyzerTask, err error) {
 			rawResults[idx] = taskResult{
-				modPath: task.modPath,
+				modPath: t.modPath,
 				result: analyzer.AnalysisResult{
-					Analyzer: task.analyzer.Name(),
-					Err:      runCtx.Err(),
+					Analyzer: t.analyzer.Name(),
+					Err:      err,
 				},
 			}
-			advance(stageName)
-			continue
-		}
-
-		wg.Add(1)
-		go func(idx int, t analyzerTask, stageName string) {
-			defer wg.Done()
-			defer func() { <-sem }()
-
-			start := time.Now()
-			issues, err := analyzer.Invoke(t.analyzer, t.actx)
-			elapsed := time.Since(start)
-
-			if t.modPath != "" && t.modPath != "." {
-				issues = rebaseIssues(repoRoot, t.modPath, issues)
-			}
-			if ignoreTests && len(issues) > 0 {
-				before := len(issues)
-				if t.modLang != "" {
-					issues = analyzer.FilterOutTestIssues(t.modLang, issues)
-				} else {
-					for _, lang := range allLangs {
-						issues = analyzer.FilterOutTestIssues(lang, issues)
-					}
-				}
-				if d := before - len(issues); d > 0 {
-					droppedTests.Add(int64(d))
-				}
-			}
-
-			result := analyzer.AnalysisResult{Analyzer: t.analyzer.Name(), Issues: issues, Err: err}
-
-			// 指标分析器通过访问器发布快照，不是通过问题列表
-			if reporter, ok := t.analyzer.(analyzer.ResultReporter); ok && err == nil {
-				snap := reporter.Metrics()
-				if t.modPath != "" && t.modPath != "." {
-					snap = rebaseMetricsSnapshot(repoRoot, t.modPath, snap)
-				}
-				rawMetrics[idx] = snap
-			}
-
-			// 工具缺失记为跳过，不计为失败，扫描其余部分仍然有效
-			if analyzer.IsToolUnavailable(err) {
-				result.Err = nil
-				result.Skipped = true
-				result.SkipReason = err.Error()
-				if d, ok := t.analyzer.(analyzer.Describable); ok {
-					result.SkippedTools = d.Requires()
-				}
-			}
-
-			// 跑了却没有可检查的输入，同样是跳过而不是错误，但也不能算作覆盖，
-			// 否则全部如此跳过的扫描会报出通过的评分
-			if analyzer.IsNothingToCheck(err) {
-				result.Err = nil
-				result.Skipped = true
-				result.SkipReason = err.Error()
-			}
-
-			status := "ok"
-			if result.Err != nil {
-				status = "failed"
-			} else if result.Skipped {
-				status = "skipped"
-			}
-			modLabel := ""
-			if multiModule && !t.isRoot && t.modPath != "" {
-				modLabel = t.modPath
-			}
-			rawTimings[idx] = model.AnalyzerTiming{
-				Analyzer:   t.analyzer.Name(),
-				Module:     modLabel,
-				DurationMS: elapsed.Milliseconds(),
-				Issues:     len(issues),
-				Status:     status,
-			}
-
-			rawResults[idx] = taskResult{modPath: t.modPath, result: result}
-			advance(stageName)
-
-			t.actx.Log.Info("analyzer finished",
-				"analyzer", t.analyzer.Name(),
-				"issues", len(issues),
-				"skipped", result.Skipped,
-				"duration", elapsed.Round(time.Millisecond),
-				"err", err,
-			)
-		}(idx, task, stageName)
-	}
-	wg.Wait()
+			advance(taskStageLabel(t))
+		},
+	)
+	sched.run(detectGoWarmupTargets(tasks))
 
 	return collapseTaskResults(rawResults, multiModule), combineMetrics(rawMetrics), buildAnalyzerTimings(rawTimings), int(droppedTests.Load())
+}
+
+func executeAnalyzerTask(
+	t analyzerTask,
+	repoRoot string,
+	multiModule, ignoreTests bool,
+	allLangs []string,
+) (taskResult, analyzer.MetricsSnapshot, model.AnalyzerTiming, int) {
+	start := time.Now()
+	issues, err := analyzer.Invoke(t.analyzer, t.actx)
+	elapsed := time.Since(start)
+
+	if t.modPath != "" && t.modPath != "." {
+		issues = rebaseIssues(repoRoot, t.modPath, issues)
+	}
+	dropped := 0
+	if ignoreTests && len(issues) > 0 {
+		issues, dropped = dropTestIssues(issues, t.modLang, allLangs)
+	}
+
+	result := normalizeTaskResult(t.analyzer, issues, err)
+	snap := extractTaskMetrics(t, repoRoot, err)
+	timing := buildTaskTiming(t, multiModule, elapsed, len(issues), result)
+
+	t.actx.Log.Info("analyzer finished",
+		"analyzer", t.analyzer.Name(),
+		"issues", len(issues),
+		"skipped", result.Skipped,
+		"duration", elapsed.Round(time.Millisecond),
+		"err", err,
+	)
+	return taskResult{modPath: t.modPath, result: result}, snap, timing, dropped
+}
+
+func dropTestIssues(issues []analyzer.Issue, modLang string, allLangs []string) ([]analyzer.Issue, int) {
+	before := len(issues)
+	if modLang != "" {
+		issues = analyzer.FilterOutTestIssues(modLang, issues)
+	} else {
+		for _, lang := range allLangs {
+			issues = analyzer.FilterOutTestIssues(lang, issues)
+		}
+	}
+	return issues, before - len(issues)
+}
+
+func normalizeTaskResult(a analyzer.Analyzer, issues []analyzer.Issue, err error) analyzer.AnalysisResult {
+	result := analyzer.AnalysisResult{Analyzer: a.Name(), Issues: issues, Err: err}
+	if analyzer.IsToolUnavailable(err) {
+		result.Err = nil
+		result.Skipped = true
+		result.SkipReason = err.Error()
+		if d, ok := a.(analyzer.Describable); ok {
+			result.SkippedTools = d.Requires()
+		}
+	}
+	if analyzer.IsNothingToCheck(err) {
+		result.Err = nil
+		result.Skipped = true
+		result.SkipReason = err.Error()
+	}
+	return result
+}
+
+func extractTaskMetrics(t analyzerTask, repoRoot string, err error) analyzer.MetricsSnapshot {
+	reporter, ok := t.analyzer.(analyzer.ResultReporter)
+	if !ok || err != nil {
+		return analyzer.MetricsSnapshot{}
+	}
+	snap := reporter.Metrics()
+	if t.modPath != "" && t.modPath != "." {
+		snap = rebaseMetricsSnapshot(repoRoot, t.modPath, snap)
+	}
+	return snap
+}
+
+func buildTaskTiming(t analyzerTask, multiModule bool, elapsed time.Duration, issueCount int, result analyzer.AnalysisResult) model.AnalyzerTiming {
+	status := "ok"
+	if result.Err != nil {
+		status = "failed"
+	} else if result.Skipped {
+		status = "skipped"
+	}
+	modLabel := ""
+	if multiModule && !t.isRoot && t.modPath != "" {
+		modLabel = t.modPath
+	}
+	return model.AnalyzerTiming{
+		Analyzer:   t.analyzer.Name(),
+		Module:     modLabel,
+		DurationMS: elapsed.Milliseconds(),
+		Issues:     issueCount,
+		Status:     status,
+	}
 }
 
 // toModelMetrics 把分析器的快照映射到持久化类型
@@ -997,12 +1058,26 @@ func (e *Engine) skippedForModules(modules []model.ProjectModule) []string {
 	return out
 }
 
-// toRecord 把分析器的问题转成可持久化的 model.Issue
-func (e *Engine) toRecord(issue analyzer.Issue, analysis *model.Analysis, project *model.Project, baseline map[string]struct{}) model.Issue {
+// toRecord 把分析器的问题转成可持久化的 model.Issue，并继承同指纹的既有分诊决定
+func (e *Engine) toRecord(
+	issue analyzer.Issue,
+	analysis *model.Analysis,
+	project *model.Project,
+	baseline map[string]struct{},
+	triaged map[string]store.TriagedState,
+) model.Issue {
 	file := strings.TrimPrefix(filepath.ToSlash(issue.File), "./")
 	fingerprint := model.Fingerprint(issue.Analyzer, issue.Rule, file, issue.Message)
 
 	_, existedBefore := baseline[fingerprint]
+	status := model.IssueStatusOpen
+	var triageNote string
+	var triagedAt *time.Time
+	if prev, ok := triaged[fingerprint]; ok {
+		status = prev.Status
+		triageNote = prev.Note
+		triagedAt = prev.TriagedAt
+	}
 
 	record := model.Issue{
 		ID:       model.NewID("iss"),
@@ -1026,7 +1101,9 @@ func (e *Engine) toRecord(issue analyzer.Issue, analysis *model.Analysis, projec
 		DocURL:      issue.DocURL,
 		Fingerprint: fingerprint,
 		IsNew:       !existedBefore,
-		Status:      model.IssueStatusOpen,
+		Status:      status,
+		TriageNote:  triageNote,
+		TriagedAt:   triagedAt,
 		CreatedAt:   time.Now(),
 		// Origin 用的是分析器包里那份常量副本，分析器不导入持久层模型，两边靠映射
 		// 保持一致，漂移会在这里失配而不是拖到查询时才暴露
@@ -1090,10 +1167,21 @@ func summarizeDiagnostics(results []analyzer.AnalysisResult) string {
 	}
 }
 
-func countSeverity(issues []model.Issue, sev model.Severity) int {
+func countByTriageState(issues []model.Issue) (active, suppressed int) {
+	for _, i := range issues {
+		if i.Status == "" || i.Status == model.IssueStatusOpen {
+			active++
+		} else {
+			suppressed++
+		}
+	}
+	return active, suppressed
+}
+
+func countOpenSeverity(issues []model.Issue, sev model.Severity) int {
 	n := 0
 	for _, i := range issues {
-		if i.Severity == sev {
+		if (i.Status == "" || i.Status == model.IssueStatusOpen) && i.Severity == sev {
 			n++
 		}
 	}

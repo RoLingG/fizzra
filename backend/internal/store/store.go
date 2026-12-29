@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/rolingg/fizzra/backend/internal/model"
 )
@@ -76,6 +77,9 @@ type IssueRepo interface {
 	Fingerprints(analysisID string) (map[string]struct{}, error)
 	// FingerprintsByProject 返回近期多次分析的指纹，用于把问题归类为新增还是既有
 	FingerprintsByProject(projectID string, limit int) (map[string]struct{}, error)
+	// LatestTriagedByProject 返回本项目各指纹最近一次有效的抑制分诊状态（忽略 / 误报）
+	// 若同一指纹之后被人工重新打开，则不会出现在返回映射中
+	LatestTriagedByProject(projectID string) (map[string]TriagedState, error)
 	DeleteByProject(projectID string) error
 }
 
@@ -122,6 +126,13 @@ type IssueFilter struct {
 	Limit      int
 	Offset     int
 	OrderBy    string
+}
+
+// TriagedState 描述某条指纹最近一次持久化的人工分诊状态
+type TriagedState struct {
+	Status    string
+	Note      string
+	TriagedAt *time.Time
 }
 
 // RuleStat 一条按规则聚合的行

@@ -1,3 +1,5 @@
+//go:build !noweb
+
 // Package web 把构建好的前端嵌进二进制
 //
 // dist 目录由 frontend/ 下的 `npm run build` 生成，是可选的。未构建时 Dist 返回 nil，

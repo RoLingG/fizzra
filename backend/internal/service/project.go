@@ -203,27 +203,11 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (*mo
 	if in.LocalPath == "" && in.RepoURL == "" {
 		return nil, fmt.Errorf("%w: either localPath or repoUrl is required", ErrInvalid)
 	}
-
-	if _, err := s.Data.Projects().GetByName(name); err == nil {
-		return nil, fmt.Errorf("%w: a project named %q already exists", ErrConflict, name)
-	} else if !errors.Is(err, store.ErrNotFound) {
+	if err := s.ensureUniqueProjectName(name, ""); err != nil {
 		return nil, err
 	}
 
-	modules, err := model.NormalizeModules(in.Modules)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
-	}
-
-	// 若未显式指定主语言但传入了多模块，自动取首个模块作为主语言与主框架
-	rawLang, rawKind := in.Language, in.Kind
-	if rawLang == "" && len(modules) > 0 {
-		rawLang = modules[0].Language
-		if rawKind == "" {
-			rawKind = modules[0].Kind
-		}
-	}
-	language, kind, err := normalizeLanguageKind(rawLang, rawKind)
+	modules, language, kind, err := resolveProjectModulesAndLang(in.Modules, in.Language, in.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -232,34 +216,13 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (*mo
 	if len(effectiveModules) == 0 {
 		effectiveModules = []model.ProjectModule{{Path: ".", Language: language, Kind: kind}}
 	}
-
-	// 提前校验分析器名：拼错应该在创建时就失败，而不是之后静默产生一次空扫描
-	if len(in.Analyzers) > 0 {
-		if _, err := s.Registry.New(in.Analyzers); err != nil {
-			return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
-		}
-		// 固定到不适用于项目任一模块的分析器会产生静默零发现，在边界处拒绝
-		if !s.analyzersApplyToModules(in.Analyzers, effectiveModules) {
-			return nil, fmt.Errorf(
-				"%w: analyzers %v do not apply to language %q (kind %q)",
-				ErrInvalid, in.Analyzers, language, kind)
-		}
+	if err := s.validatePinnedAnalyzers(in.Analyzers, effectiveModules, language, kind); err != nil {
+		return nil, err
 	}
 
-	localPath := cleanPathInput(in.LocalPath)
-	if localPath != "" {
-		abs, err := filepath.Abs(localPath)
-		if err != nil {
-			return nil, fmt.Errorf("%w: invalid localPath: %s", ErrInvalid, err)
-		}
-		info, err := os.Stat(abs)
-		if err != nil {
-			return nil, fmt.Errorf("%w: localPath %s does not exist", ErrInvalid, abs)
-		}
-		if !info.IsDir() {
-			return nil, fmt.Errorf("%w: localPath %s is not a directory", ErrInvalid, abs)
-		}
-		localPath = abs
+	localPath, err := resolveLocalProjectDir(in.LocalPath, true)
+	if err != nil {
+		return nil, err
 	}
 	if err := validateModuleDirs(localPath, modules); err != nil {
 		return nil, err
@@ -295,11 +258,78 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (*mo
 		}
 		return nil, err
 	}
+	s.createDefaultGate(project.ID)
 
-	// 每个项目都配一个自己的门禁，设置页因此总是有具体的东西可编辑
+	s.Log.Info("project created", "id", project.ID, "name", project.Name, "path", project.LocalPath, "modules", len(project.Modules))
+	return project, nil
+}
+
+func (s *Service) ensureUniqueProjectName(name, selfID string) error {
+	existing, err := s.Data.Projects().GetByName(name)
+	if err == nil && existing.ID != selfID {
+		return fmt.Errorf("%w: a project named %q already exists", ErrConflict, name)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+func resolveProjectModulesAndLang(rawMods []model.ProjectModule, rawLang, rawKind string) ([]model.ProjectModule, string, string, error) {
+	modules, err := model.NormalizeModules(rawMods)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+	}
+	// 若未显式指定主语言但传入了多模块，自动取首个模块作为主语言与主框架
+	if rawLang == "" && len(modules) > 0 {
+		rawLang = modules[0].Language
+		if rawKind == "" {
+			rawKind = modules[0].Kind
+		}
+	}
+	language, kind, err := normalizeLanguageKind(rawLang, rawKind)
+	if err != nil {
+		return nil, "", "", err
+	}
+	return modules, language, kind, nil
+}
+
+func (s *Service) validatePinnedAnalyzers(analyzers []string, modules []model.ProjectModule, language, kind string) error {
+	if len(analyzers) == 0 {
+		return nil
+	}
+	if _, err := s.Registry.New(analyzers); err != nil {
+		return fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+	}
+	if !s.analyzersApplyToModules(analyzers, modules) {
+		return fmt.Errorf("%w: analyzers %v do not apply to language %q (kind %q)", ErrInvalid, analyzers, language, kind)
+	}
+	return nil
+}
+
+func resolveLocalProjectDir(raw string, requireDir bool) (string, error) {
+	cleaned := cleanPathInput(raw)
+	if cleaned == "" {
+		return "", nil
+	}
+	abs, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid localPath: %s", ErrInvalid, err)
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", fmt.Errorf("%w: localPath %s does not exist", ErrInvalid, abs)
+	}
+	if requireDir && !info.IsDir() {
+		return "", fmt.Errorf("%w: localPath %s is not a directory", ErrInvalid, abs)
+	}
+	return abs, nil
+}
+
+func (s *Service) createDefaultGate(projectID string) {
 	gate := &model.QualityGate{
 		ID:            model.NewID("gat"),
-		ProjectID:     project.ID,
+		ProjectID:     projectID,
 		MinScore:      s.Cfg.Quality.MinScore,
 		MaxCritical:   s.Cfg.Quality.MaxCritical,
 		MaxHigh:       s.Cfg.Quality.MaxHigh,
@@ -308,11 +338,8 @@ func (s *Service) CreateProject(ctx context.Context, in CreateProjectInput) (*mo
 		Enabled:       true,
 	}
 	if err := s.Data.QualityGates().Save(gate); err != nil {
-		s.Log.Warn("failed to create default quality gate", "project", project.ID, "err", err)
+		s.Log.Warn("failed to create default quality gate", "project", projectID, "err", err)
 	}
-
-	s.Log.Info("project created", "id", project.ID, "name", project.Name, "path", project.LocalPath, "modules", len(project.Modules))
-	return project, nil
 }
 
 // UpdateProjectInput 携带项目可变的字段
@@ -338,13 +365,41 @@ func (s *Service) UpdateProject(ctx context.Context, id string, in UpdateProject
 		return nil, err
 	}
 
+	if err := s.applyProjectBasicUpdate(project, id, in); err != nil {
+		return nil, err
+	}
+	if err := applyProjectLanguageUpdate(project, in); err != nil {
+		return nil, err
+	}
+	if err := applyProjectPathAndModulesUpdate(project, in); err != nil {
+		return nil, err
+	}
+	if err := s.applyProjectAnalyzersUpdate(project, in); err != nil {
+		return nil, err
+	}
+
+	if in.IgnoreTests != nil {
+		project.IgnoreTests = *in.IgnoreTests
+	}
+	if in.IgnorePaths != nil {
+		project.IgnorePaths = cleanIgnorePaths(*in.IgnorePaths)
+	}
+
+	project.UpdatedAt = time.Now()
+	if err := s.Data.Projects().Update(project); err != nil {
+		return nil, err
+	}
+	return project, nil
+}
+
+func (s *Service) applyProjectBasicUpdate(project *model.Project, id string, in UpdateProjectInput) error {
 	if in.Name != nil && *in.Name != project.Name {
 		name := strings.TrimSpace(*in.Name)
 		if name == "" {
-			return nil, fmt.Errorf("%w: name cannot be empty", ErrInvalid)
+			return fmt.Errorf("%w: name cannot be empty", ErrInvalid)
 		}
-		if existing, err := s.Data.Projects().GetByName(name); err == nil && existing.ID != id {
-			return nil, fmt.Errorf("%w: a project named %q already exists", ErrConflict, name)
+		if err := s.ensureUniqueProjectName(name, id); err != nil {
+			return err
 		}
 		project.Name = name
 	}
@@ -364,14 +419,15 @@ func (s *Service) UpdateProject(ctx context.Context, id string, in UpdateProject
 	if in.Color != nil {
 		project.Color = defaultColor(*in.Color)
 	}
+	return nil
+}
+
+func applyProjectLanguageUpdate(project *model.Project, in UpdateProjectInput) error {
 	if in.Language != nil && *in.Language != project.Language {
 		language := *in.Language
 		if !slices.Contains(model.AllLanguages, language) {
-			return nil, fmt.Errorf(
-				"%w: language %q is not supported (valid: %v)",
-				ErrInvalid, language, model.AllLanguages)
+			return fmt.Errorf("%w: language %q is not supported (valid: %v)", ErrInvalid, language, model.AllLanguages)
 		}
-		// kind 跟着语言走：wails 只对 Go 有意义，换语言后原来的 kind 多半已经不适用
 		if in.Kind == nil && !model.KindIsValidFor(language, project.Kind) {
 			project.Kind = ""
 		}
@@ -379,83 +435,63 @@ func (s *Service) UpdateProject(ctx context.Context, id string, in UpdateProject
 	}
 	if in.Kind != nil {
 		if !model.KindIsValidFor(project.Language, *in.Kind) {
-			return nil, fmt.Errorf("%w: kind %q is not valid for language %q", ErrInvalid, *in.Kind, project.Language)
+			return fmt.Errorf("%w: kind %q is not valid for language %q", ErrInvalid, *in.Kind, project.Language)
 		}
 		project.Kind = *in.Kind
 	}
-	if in.LocalPath != nil {
-		cleaned := cleanPathInput(*in.LocalPath)
-		// 空串表示改用仓库来源，清掉本地路径
-		if cleaned == "" {
-			project.LocalPath = ""
-		} else {
-			abs, err := filepath.Abs(cleaned)
-			if err != nil {
-				return nil, fmt.Errorf("%w: invalid localPath", ErrInvalid)
-			}
-			if _, err := os.Stat(abs); err != nil {
-				return nil, fmt.Errorf("%w: localPath %s does not exist", ErrInvalid, abs)
-			}
-			project.LocalPath = abs
-		}
-	}
-	if in.Modules != nil {
-		normalized, err := model.NormalizeModules(*in.Modules)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
-		}
-		if err := validateModuleDirs(project.LocalPath, normalized); err != nil {
-			return nil, err
-		}
-		project.Modules = model.ProjectModules(normalized)
-		// 更新模块列表且未显式修改主语言时，若原主语言已不在新模块中，自动与首个模块对齐
-		if len(normalized) > 0 && in.Language == nil {
-			hasPrimary := false
-			for _, m := range normalized {
-				if m.Language == project.Language {
-					hasPrimary = true
-					break
-				}
-			}
-			if !hasPrimary {
-				project.Language = normalized[0].Language
-				if in.Kind == nil {
-					project.Kind = normalized[0].Kind
-				}
-			}
-		}
-	}
+	return nil
+}
 
+func applyProjectPathAndModulesUpdate(project *model.Project, in UpdateProjectInput) error {
+	if in.LocalPath != nil {
+		abs, err := resolveLocalProjectDir(*in.LocalPath, false)
+		if err != nil {
+			return err
+		}
+		project.LocalPath = abs
+	}
+	if in.Modules == nil {
+		return nil
+	}
+	normalized, err := model.NormalizeModules(*in.Modules)
+	if err != nil {
+		return fmt.Errorf("%w: %s", ErrInvalid, err.Error())
+	}
+	if err := validateModuleDirs(project.LocalPath, normalized); err != nil {
+		return err
+	}
+	project.Modules = model.ProjectModules(normalized)
+	if len(normalized) > 0 && in.Language == nil {
+		alignPrimaryLanguageToModules(project, normalized, in.Kind == nil)
+	}
+	return nil
+}
+
+func alignPrimaryLanguageToModules(project *model.Project, modules []model.ProjectModule, updateKind bool) {
+	for _, m := range modules {
+		if m.Language == project.Language {
+			return
+		}
+	}
+	project.Language = modules[0].Language
+	if updateKind {
+		project.Kind = modules[0].Kind
+	}
+}
+
+func (s *Service) applyProjectAnalyzersUpdate(project *model.Project, in UpdateProjectInput) error {
 	effectiveModules := project.EffectiveModules()
 	if in.Analyzers != nil {
-		if len(*in.Analyzers) > 0 {
-			if _, err := s.Registry.New(*in.Analyzers); err != nil {
-				return nil, fmt.Errorf("%w: %s", ErrInvalid, err.Error())
-			}
-			// 换语言或模块后旧的分析器可能已经不适用，留着会产生一次静默的零问题扫描
-			if !s.analyzersApplyToModules(*in.Analyzers, effectiveModules) {
-				return nil, fmt.Errorf(
-					"%w: some analyzers do not apply to language %q (kind %q)",
-					ErrInvalid, project.Language, project.Kind)
-			}
+		if err := s.validatePinnedAnalyzers(*in.Analyzers, effectiveModules, project.Language, project.Kind); err != nil {
+			return err
 		}
 		project.DefaultAnalyzers = *in.Analyzers
-	} else if (in.Language != nil || in.Kind != nil || in.Modules != nil) && len(project.DefaultAnalyzers) > 0 {
-		// 仅切换语言、框架或模块时，自动清理不再适用的固定分析器
+		return nil
+	}
+	if (in.Language != nil || in.Kind != nil || in.Modules != nil) && len(project.DefaultAnalyzers) > 0 {
 		project.DefaultAnalyzers = s.filterAnalyzersForModules(project.DefaultAnalyzers, effectiveModules)
 	}
-	if in.IgnoreTests != nil {
-		project.IgnoreTests = *in.IgnoreTests
-	}
-	if in.IgnorePaths != nil {
-		project.IgnorePaths = cleanIgnorePaths(*in.IgnorePaths)
-	}
-
-	project.UpdatedAt = time.Now()
-	if err := s.Data.Projects().Update(project); err != nil {
-		return nil, err
-	}
-	return project, nil
+	return nil
 }
 
 // DeleteProject 删除项目以及由它派生的一切

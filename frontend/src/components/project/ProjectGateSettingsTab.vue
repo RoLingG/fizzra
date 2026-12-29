@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 项目设置标签页：方案 A 独立卡片布局（顶行双栏：扫描模块 + 扫描过滤；中行通栏：质量门禁；底行通栏：启用的分析器）
-import { reactive, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type { ProjectKind, ProjectModule, QualityGate } from '@/api/types'
+import SegmentedSwitch from '@/components/SegmentedSwitch.vue'
 import ProjectAnalyzersCard from '@/components/project/ProjectAnalyzersCard.vue'
 import ProjectModulesCard from '@/components/project/ProjectModulesCard.vue'
 import ProjectScanScopeCard from '@/components/project/ProjectScanScopeCard.vue'
@@ -63,6 +64,18 @@ watch(
   },
   { immediate: true },
 )
+
+const failOnWarningModel = computed<'off' | 'on'>({
+  get: () => (gateForm.failOnWarning ? 'on' : 'off'),
+  set: (v) => {
+    gateForm.failOnWarning = v === 'on'
+  },
+})
+
+const failOnWarningOptions = computed(() => [
+  { value: 'off' as const, label: t('project.gateFailOnWarningsOff') },
+  { value: 'on' as const, label: t('project.gateFailOnWarningsOn') },
+])
 
 // submit 派发当前质量门禁表单快照供父组件保存
 function submit() {
@@ -209,7 +222,12 @@ function submit() {
               </span>
             </template>
             <div class="switch-field-wrap">
-              <el-switch v-model="gateForm.failOnWarning" />
+              <SegmentedSwitch
+                v-model="failOnWarningModel"
+                :options="failOnWarningOptions"
+                :aria-label="t('project.gateFailOnWarnings')"
+                block
+              />
             </div>
           </el-form-item>
         </div>
@@ -383,6 +401,7 @@ function submit() {
 }
 
 .switch-field-wrap {
+  width: 100%;
   display: flex;
   align-items: center;
   min-height: 32px;
