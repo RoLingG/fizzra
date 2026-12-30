@@ -22,26 +22,26 @@
        * An absent theme key is the correct "follow the system" state, so nothing
        * is written — the CSS media query handles it with no help from us.
        */
-      ;(function () {
+      ;(() => {
         try {
-          var theme = localStorage.getItem('gg:theme')
+          const theme = localStorage.getItem('gg:theme')
           if (theme === 'light' || theme === 'dark') {
             document.documentElement.dataset.theme = theme
             document.documentElement.style.colorScheme = theme
           }
-          var locale = localStorage.getItem('gg:locale')
+          const locale = localStorage.getItem('gg:locale')
           if (locale === 'en' || locale === 'zh') {
             document.documentElement.lang = locale
           }
 
           /* 标签页图标跟随同一套三态规则：显式选择优先，没选过就跟随系统。
              在首屏前写入，浏览器不会先画出旧图标再替换。 */
-          var dark =
+          const dark =
             theme === 'dark' ||
             (theme !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-          var icon = document.getElementById('favicon')
+          const icon = document.getElementById('favicon')
           if (icon) icon.href = dark ? '/webicon-night.png' : '/webicon-day.png'
-        } catch (e) {
+        } catch {
           /* Storage unavailable (private mode, disabled) — the defaults stand. */
         }
       })()

@@ -174,22 +174,6 @@ func yamlShape(node *yaml.Node) string {
 	}
 }
 
-// Validate 按表结构检查一份原始 YAML 文档，返回发现的所有问题
-//
-// 与 Load 走同一条流水线（归一别名再校验），否则同一份文件在两个入口会得到
-// 相反的结论，Load 接受 quality.coverage，Validate 却把它当未知键拒掉
-func Validate(raw []byte) []error {
-	doc, err := parseYAMLNode(raw)
-	if err != nil {
-		return []error{err}
-	}
-	if doc == nil {
-		return nil
-	}
-	// 归一阶段只改键名与容器形状，键值类型对不对要由校验阶段兜住
-	return append(normaliseAliasesNode(doc), validateNode(doc)...)
-}
-
 // parseYAMLNode 只解析一次。返回 nil 表示空文档
 //
 // 后续的归一与校验都在这个节点树上原地进行，行号因此始终指向用户写的那份原文

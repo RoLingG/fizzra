@@ -45,7 +45,7 @@ const BUBBLE_MIN_GAP_MS = 48
 
 /** 估算缓动曲线在进度 t 处的当前比例，用于计算水波当前半径与续播起点 */
 function easeOutExpo(t: number): number {
-  return t >= 1 ? 1 : 1 - Math.pow(2, -10 * t)
+  return t >= 1 ? 1 : 1 - 2 ** (-10 * t)
 }
 
 /** 返回第 index 层海浪的最终缩放比例 */
@@ -555,7 +555,10 @@ export function installCardWaves(): void {
         const currentBox = boxes.get(next.card)
         if (!currentBox) return
 
-        const rect = hoveredRect ?? (hoveredRect = next.card.getBoundingClientRect())
+        if (!hoveredRect) {
+          hoveredRect = next.card.getBoundingClientRect()
+        }
+        const rect = hoveredRect
         const x = next.clientX - rect.left
         const y = next.clientY - rect.top
         moveOrigin(currentBox, x, y)

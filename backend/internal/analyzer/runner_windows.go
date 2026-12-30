@@ -4,7 +4,6 @@ package analyzer
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -28,11 +27,12 @@ func buildCommand(ctx context.Context, resolved string, args []string) *exec.Cmd
 		return cmd
 	}
 
-	comspec := strings.TrimSpace(os.Getenv("ComSpec"))
+	// 固定使用系统 cmd.exe，避免受不可信 ComSpec 环境变量劫持
+	batchCmd := exec.CommandContext(ctx, "cmd.exe")
+	comspec := batchCmd.Path
 	if comspec == "" {
 		comspec = "cmd.exe"
 	}
-	batchCmd := exec.CommandContext(ctx, comspec)
 	batchCmd.SysProcAttr = &syscall.SysProcAttr{
 		CmdLine: buildBatchCmdLine(comspec, target, args),
 	}

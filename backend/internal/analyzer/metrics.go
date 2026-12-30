@@ -759,12 +759,18 @@ func (a *MetricsAnalyzer) detectCoverage(actx *Context) (float64, *Issue) {
 //
 // 直接读文件系统而不是走 FileSet，覆盖率报告是生成物，通常列在 .gitignore 里，而 FileSet 遵守它
 func readCoverage(projectPath, candidate string) (float64, bool) {
-	path := filepath.Join(projectPath, filepath.FromSlash(candidate))
-	info, err := os.Stat(path)
+	root, err := os.OpenRoot(projectPath)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = root.Close() }()
+
+	rel := filepath.FromSlash(candidate)
+	info, err := root.Stat(rel)
 	if err != nil || info.IsDir() {
 		return 0, false
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := root.ReadFile(rel)
 	if err != nil {
 		return 0, false
 	}

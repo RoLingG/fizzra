@@ -155,7 +155,7 @@ func (a *BanditAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		actx.Log.Debug("bandit exited non-zero", "err", runErr)
 	}
 
-	data, readErr := os.ReadFile(reportPath)
+	data, readErr := readFileInDir(tmpDir, "bandit-report.json")
 	if readErr != nil {
 		if runErr != nil {
 			return nil, fmt.Errorf("bandit failed: %w", runErr)

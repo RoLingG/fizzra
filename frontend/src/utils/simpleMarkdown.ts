@@ -365,11 +365,15 @@ function escapeHtml(text: string): string {
 
 function formatInline(raw: string): string {
   // 先抽出行内代码段，避免代码里的 `*` / `~` 被误当成强调语法
+  let sentinel = 'FIZZRA_CODE_SPAN_'
+  while (raw.includes(sentinel)) {
+    sentinel += 'X'
+  }
   const codeSpans: string[] = []
   const withPlaceholders = raw.replace(/`([^`]+)`/g, (_match, code: string) => {
     const idx = codeSpans.length
     codeSpans.push(`<code class="md-inline mono">${escapeHtml(code)}</code>`)
-    return `\u0000CODE${idx}\u0000`
+    return `${sentinel}${idx}_END`
   })
 
   const formatted = escapeHtml(withPlaceholders)
@@ -377,5 +381,9 @@ function formatInline(raw: string): string {
     .replace(/~~([^~]+)~~/g, '<del>$1</del>')
     .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
 
-  return formatted.replace(/\u0000CODE(\d+)\u0000/g, (_m, idx: string) => codeSpans[Number(idx)] ?? '')
+  let restored = formatted
+  for (let idx = 0; idx < codeSpans.length; idx++) {
+    restored = restored.replace(`${sentinel}${idx}_END`, () => codeSpans[idx] ?? '')
+  }
+  return restored
 }

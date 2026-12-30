@@ -76,7 +76,7 @@ export const useSystemStore = defineStore('system', () => {
       info.value = {
         ...info.value,
         analyzerOptions: {
-          ...(info.value.analyzerOptions ?? {}),
+          ...info.value.analyzerOptions,
           [analyzerName]: options,
         },
       }

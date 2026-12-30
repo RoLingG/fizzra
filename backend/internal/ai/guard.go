@@ -111,19 +111,18 @@ func RedactSecrets(text string) string {
 // ReadRepoGuide 只读读取项目根目录已有的 AGENTS.md 或 CLAUDE.md（限 8 KiB 并脱敏）
 // 不自造私有规则文件，直接兼容仓库既有约定
 func ReadRepoGuide(projectRoot string) (string, string) {
-	if strings.TrimSpace(projectRoot) == "" {
+	root, err := openProjectRoot(projectRoot)
+	if err != nil {
 		return "", ""
 	}
+	defer func() { _ = root.Close() }()
+
 	for _, candidate := range []string{"AGENTS.md", "CLAUDE.md"} {
-		realPath, ok := safeJoinInsideRoot(projectRoot, candidate)
-		if !ok {
-			continue
-		}
-		info, err := os.Stat(realPath)
+		info, err := root.Stat(candidate)
 		if err != nil || info.IsDir() || info.Size() == 0 {
 			continue
 		}
-		raw, err := os.ReadFile(realPath)
+		raw, err := root.ReadFile(candidate)
 		if err != nil {
 			continue
 		}
@@ -143,15 +142,22 @@ func ReadSafeSnippet(projectRoot, relFile string, targetLine, contextLines int) 
 	if isSensitiveRelPath(relFile) {
 		return ""
 	}
-	realPath, ok := safeJoinInsideRoot(projectRoot, relFile)
+	cleanedRel, ok := cleanRelInsideRoot(relFile)
 	if !ok {
 		return ""
 	}
-	info, err := os.Stat(realPath)
+	root, err := openProjectRoot(projectRoot)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }()
+
+	relOS := filepath.FromSlash(cleanedRel)
+	info, err := root.Stat(relOS)
 	if err != nil || info.IsDir() || info.Size() > maxSnippetBytes {
 		return ""
 	}
-	content, err := os.ReadFile(realPath)
+	content, err := root.ReadFile(relOS)
 	if err != nil {
 		return ""
 	}
@@ -175,7 +181,23 @@ func ReadSafeSnippet(projectRoot, relFile string, targetLine, contextLines int) 
 	return RedactSecrets(strings.TrimRight(b.String(), "\n"))
 }
 
-func safeJoinInsideRoot(projectRoot, relFile string) (string, bool) {
+func openProjectRoot(projectRoot string) (*os.Root, error) {
+	trimmed := strings.TrimSpace(projectRoot)
+	if trimmed == "" {
+		return nil, os.ErrInvalid
+	}
+	absRoot, err := filepath.Abs(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(realRoot)
+}
+
+func cleanRelInsideRoot(relFile string) (string, bool) {
 	trimmed := strings.TrimSpace(relFile)
 	if trimmed == "" || filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) {
 		return "", false
@@ -187,24 +209,7 @@ func safeJoinInsideRoot(projectRoot, relFile string) (string, bool) {
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || cleaned == ".git" || strings.HasPrefix(cleaned, ".git/") {
 		return "", false
 	}
-
-	absRoot, err := filepath.Abs(projectRoot)
-	if err != nil {
-		return "", false
-	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
-		return "", false
-	}
-	realFile, err := filepath.EvalSymlinks(filepath.Join(realRoot, filepath.FromSlash(cleaned)))
-	if err != nil {
-		return "", false
-	}
-	relCheck, err := filepath.Rel(realRoot, realFile)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) || filepath.IsAbs(relCheck) {
-		return "", false
-	}
-	return realFile, true
+	return cleaned, true
 }
 
 func isSensitiveRelPath(relFile string) bool {

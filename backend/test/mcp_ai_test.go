@@ -88,11 +88,18 @@ func TestAIGuardOfflineRedactionAndSSE(t *testing.T) {
 	// 3. OpenAI 兼容 SSE 流式解析
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"hello "}}]}`)
-		fmt.Fprintln(w)
-		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"fizzra"}}]}`)
-		fmt.Fprintln(w)
-		fmt.Fprintln(w, `data: [DONE]`)
+		for _, line := range []string{
+			`data: {"choices":[{"delta":{"content":"hello "}}]}`,
+			"",
+			`data: {"choices":[{"delta":{"content":"fizzra"}}]}`,
+			"",
+			`data: [DONE]`,
+		} {
+			if _, err := fmt.Fprintln(w, line); err != nil {
+				t.Errorf("write SSE response: %v", err)
+				return
+			}
+		}
 	}))
 	defer srv.Close()
 

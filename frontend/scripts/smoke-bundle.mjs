@@ -127,7 +127,7 @@ for (const key of GLOBALS) {
 // graph, so a circular chunk dependency surfaces here as a ReferenceError or a
 // "not a function" at evaluation time.
 try {
-  await import('file://' + join(DIST, 'assets', entryFile))
+  await import(`file://${join(DIST, 'assets', entryFile)}`)
   // Give Vue's mount a tick.
   await new Promise((r) => setTimeout(r, 200))
 } catch (error) {
@@ -144,7 +144,7 @@ if (mounted) console.log(`#app content: ${app.innerHTML.slice(0, 120).replace(/\
 
 if (errors.length) {
   console.error('\nFAIL: the bundle threw during evaluation')
-  for (const e of errors) console.error('  ' + (e.stack ?? e.message).split('\n').slice(0, 4).join('\n  '))
+  for (const e of errors) console.error(`  ${(e.stack ?? e.message).split('\n').slice(0, 4).join('\n  ')}`)
   process.exit(1)
 }
 

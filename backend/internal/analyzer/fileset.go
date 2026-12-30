@@ -76,13 +76,8 @@ type FileInfo struct {
 	Size int64
 }
 
-// NewFileSet 遍历 root 并收集值得分析的文件
-func NewFileSet(root string) (*FileSet, error) {
-	return NewFileSetWithIgnores(root, nil)
-}
-
-// NewFileSetWithIgnores 遍历 root 并应用 .gitignore 与项目级自定义忽略规则
-func NewFileSetWithIgnores(root string, extraIgnores []string) (*FileSet, error) {
+// NewFileSet 遍历 root 并收集值得分析的文件，应用 .gitignore 与可选的项目级自定义忽略规则
+func NewFileSet(root string, extraIgnores ...string) (*FileSet, error) {
 	return NewSubFileSet(root, ".", extraIgnores, nil)
 }
 
@@ -370,7 +365,7 @@ func normalizeRelPath(rel string) (string, bool) {
 
 // readGitignore 在存在时从 dir/.gitignore 加载忽略规则
 func readGitignore(dir, baseDir string) []ignoreRule {
-	fh, err := os.Open(filepath.Join(dir, ".gitignore"))
+	fh, err := openFileInDir(dir, ".gitignore")
 	if err != nil {
 		return nil
 	}

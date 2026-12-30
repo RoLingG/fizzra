@@ -41,7 +41,7 @@ const served = async (path) => {
 
 let html
 try {
-  const res = await fetch(BASE + '/')
+  const res = await fetch(`${BASE}/`)
   check('index.html is served', res.ok, `status ${res.status}`)
   html = await res.text()
 } catch (error) {
@@ -87,7 +87,7 @@ check(`all ${referenced.length} entry assets are reachable`, missing.length === 
  */
 const lazyAssets = []
 const scanned = new Set()
-const scanQueue = [...referenced.filter((p) => p.endsWith('.js')), '/assets/' + entryFile]
+const scanQueue = [...referenced.filter((p) => p.endsWith('.js')), `/assets/${entryFile}`]
 
 while (scanQueue.length) {
   const path = scanQueue.shift()
@@ -102,7 +102,7 @@ while (scanQueue.length) {
     for (const item of m[1].split(',')) {
       const clean = item.replace(/^"|"$/g, '').trim()
       if (!clean) continue
-      const asset = '/' + clean
+      const asset = `/${clean}`
       if (!lazyAssets.includes(asset)) lazyAssets.push(asset)
       if (asset.endsWith('.js')) scanQueue.push(asset)
     }
@@ -121,7 +121,7 @@ check(`all ${lazyAssets.length} lazy route assets are reachable`, missing.length
  */
 const diskChunks = readdirSync(join(DIST, 'assets')).filter((f) => f.endsWith('.js'))
 const reachable = new Set([...referenced, ...lazyAssets])
-const unaccounted = diskChunks.filter((f) => !reachable.has('/assets/' + f))
+const unaccounted = diskChunks.filter((f) => !reachable.has(`/assets/${f}`))
 check(
   `all ${diskChunks.length} emitted chunks are reachable`,
   unaccounted.length === 0,
@@ -141,7 +141,7 @@ check(
 const { createHash } = await import('node:crypto')
 const hash = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16)
 
-const servedEntry = await (await fetch(BASE + '/assets/' + entryFile)).text()
+const servedEntry = await (await fetch(`${BASE}/assets/${entryFile}`)).text()
 const { readFileSync } = await import('node:fs')
 const diskEntry = readFileSync(join(DIST, 'assets', entryFile), 'utf8')
 check(

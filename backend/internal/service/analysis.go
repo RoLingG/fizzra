@@ -118,14 +118,6 @@ func (s *Service) StartAnalysis(ctx context.Context, in StartAnalysisInput) (*mo
 	return analysis, nil
 }
 
-// RunAnalysis 同步执行一次分析，worker、命令行和测试使用，HTTP 接口一律走 StartAnalysis
-func (s *Service) RunAnalysis(ctx context.Context, analysisID string) error {
-	if s.Engine == nil {
-		return fmt.Errorf("analysis engine is not configured")
-	}
-	return s.Engine.Run(ctx, analysisID)
-}
-
 // CancelAnalysis 中止一次正在执行的分析
 //
 // 只有已经跑起来的才能停。排队中的任务取消不了，因为它的执行上下文还没建出来，

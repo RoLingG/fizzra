@@ -2,7 +2,6 @@ package analyzer
 
 import (
 	"bufio"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -77,7 +76,7 @@ var (
 
 // ParseCargoLock reads a Cargo.lock into a graph
 func ParseCargoLock(path string) (*CargoLockGraph, error) {
-	file, err := os.Open(path)
+	file, err := openResolvedFile(path)
 	if err != nil {
 		return nil, err
 	}

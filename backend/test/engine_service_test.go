@@ -14,7 +14,6 @@ import (
 )
 
 func TestTriageInheritanceDiffAndScopeIsolation(t *testing.T) {
-	ctx := t.Context()
 	h := newHarness(t)
 
 	dir := writeFixture(t, map[string]string{
@@ -23,6 +22,16 @@ func TestTriageInheritanceDiffAndScopeIsolation(t *testing.T) {
 		"b.go":   "package ci_demo\n\nfunc B() { panic(\"b\") }\n",
 	})
 
+	proj := createGatedGoProject(t, h, dir)
+	a1 := assertInitialScanAndTriage(t, h, proj.ID, dir)
+	a2 := assertRescanInheritanceAndDiff(t, h, proj.ID, dir, a1.ID)
+	assertChangedScopeIsolation(t, h, proj.ID, a2.ID)
+	assertFilteredFileSet(t, dir)
+}
+
+func createGatedGoProject(t *testing.T, h *testHarness, dir string) *model.Project {
+	t.Helper()
+	ctx := t.Context()
 	proj, err := h.Svc.CreateProject(ctx, service.CreateProjectInput{
 		Name:      "ci-loop",
 		LocalPath: dir,
@@ -37,9 +46,15 @@ func TestTriageInheritanceDiffAndScopeIsolation(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save gate: %v", err)
 	}
+	return proj
+}
+
+func assertInitialScanAndTriage(t *testing.T, h *testHarness, projectID, dir string) *model.Analysis {
+	t.Helper()
+	ctx := t.Context()
 
 	// 1. 首次全量扫描检出 2 条问题
-	a1 := runSyncScan(t, h, proj.ID, dir, []string{"custom"}, model.ScopeFull)
+	a1 := runSyncScan(t, h, projectID, dir, []string{"custom"}, model.ScopeFull)
 	if a1.TotalIssues != 2 || a1.GateStatus != model.GateFailed {
 		t.Fatalf("unexpected scan 1: active=%d gate=%s", a1.TotalIssues, a1.GateStatus)
 	}
@@ -57,6 +72,12 @@ func TestTriageInheritanceDiffAndScopeIsolation(t *testing.T) {
 		t.Fatalf("expected active=1 suppressed=1 after triage, got active=%d suppressed=%d",
 			a1Reload.TotalIssues, a1Reload.SuppressedIssues)
 	}
+	return a1
+}
+
+func assertRescanInheritanceAndDiff(t *testing.T, h *testHarness, projectID, dir, firstAnalysisID string) *model.Analysis {
+	t.Helper()
+	ctx := t.Context()
 
 	// 修复 b.go 并新增 c.go 后做第二次全量扫描，验证状态继承与 Diff 分类
 	if err := os.WriteFile(filepath.Join(dir, "b.go"), []byte("package ci_demo\n\nfunc B() error { return nil }\n"), 0o644); err != nil {
@@ -66,12 +87,12 @@ func TestTriageInheritanceDiffAndScopeIsolation(t *testing.T) {
 		t.Fatalf("write c.go: %v", err)
 	}
 	time.Sleep(10 * time.Millisecond)
-	a2 := runSyncScan(t, h, proj.ID, dir, []string{"custom"}, model.ScopeFull)
+	a2 := runSyncScan(t, h, projectID, dir, []string{"custom"}, model.ScopeFull)
 	if a2.SuppressedIssues != 1 {
 		t.Fatalf("expected inherited suppressed=1 on rescan, got %d", a2.SuppressedIssues)
 	}
 
-	diff, err := h.Svc.CompareAnalyses(ctx, a1.ID, a2.ID)
+	diff, err := h.Svc.CompareAnalyses(ctx, firstAnalysisID, a2.ID)
 	if err != nil {
 		t.Fatalf("compare analyses: %v", err)
 	}
@@ -79,11 +100,15 @@ func TestTriageInheritanceDiffAndScopeIsolation(t *testing.T) {
 		t.Fatalf("unexpected diff: match=%v added=%d resolved=%d persisted=%d",
 			diff.AnalyzersMatch, diff.AddedCount, diff.ResolvedCount, diff.PersistedCount)
 	}
+	return a2
+}
 
+func assertChangedScopeIsolation(t *testing.T, h *testHarness, projectID, latestFullID string) {
+	t.Helper()
 	// 4. 验证增量扫描记录不污染全量 LatestForProject 与 Trend
 	changedRecord := &model.Analysis{
 		ID:        model.NewID("ana"),
-		ProjectID: proj.ID,
+		ProjectID: projectID,
 		Status:    model.StatusSuccess,
 		Trigger:   model.TriggerCLI,
 		Scope:     model.ScopeChanged,
@@ -93,15 +118,18 @@ func TestTriageInheritanceDiffAndScopeIsolation(t *testing.T) {
 	if err := h.Data.Analyses().Create(changedRecord); err != nil {
 		t.Fatalf("insert changed record: %v", err)
 	}
-	latest, err := h.Data.Analyses().LatestForProject(proj.ID)
-	if err != nil || latest.ID != a2.ID {
+	latest, err := h.Data.Analyses().LatestForProject(projectID)
+	if err != nil || latest.ID != latestFullID {
 		t.Fatalf("LatestForProject must ignore changed scope: got=%v err=%v", latest, err)
 	}
-	trend, err := h.Data.Analyses().Trend(proj.ID, 10)
+	trend, err := h.Data.Analyses().Trend(projectID, 10)
 	if err != nil || len(trend) != 2 {
 		t.Fatalf("Trend must exclude changed scope: len=%d err=%v", len(trend), err)
 	}
+}
 
+func assertFilteredFileSet(t *testing.T, dir string) {
+	t.Helper()
 	// 5. 验证 FileSet 增量路径过滤
 	fs, err := analyzer.NewFileSet(dir)
 	if err != nil {

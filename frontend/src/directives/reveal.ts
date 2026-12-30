@@ -136,8 +136,8 @@ export function attachReveal(el: HTMLElement): () => void {
     REPLAY.set(el, () => replayNow(el))
   } else {
     scheduleMountReveal(el)
-    enterObserver!.observe(el)
-    exitObserver!.observe(el)
+    enterObserver?.observe(el)
+    exitObserver?.observe(el)
     REPLAY.set(el, () => replayNow(el))
   }
 

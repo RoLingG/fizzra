@@ -126,7 +126,7 @@ func (a *SpotBugsAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		return nil, fmt.Errorf("spotbugs failed: %w", runErr)
 	}
 
-	data, err := os.ReadFile(outPath)
+	data, err := readFileInDir(tmpDir, "spotbugs-report.xml")
 	if err != nil {
 		return nil, fmt.Errorf("read spotbugs report: %w", err)
 	}

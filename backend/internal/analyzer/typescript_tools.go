@@ -244,7 +244,7 @@ func typescript7Hint(actx *Context) string {
 //
 // 解析失败一律当成「不是 7」，宁可少提示也不能误报
 func localTypeScriptMajor(projectPath string) int {
-	data, err := os.ReadFile(filepath.Join(projectPath, "package.json"))
+	data, err := readFileInDir(projectPath, "package.json")
 	if err != nil {
 		return 0
 	}

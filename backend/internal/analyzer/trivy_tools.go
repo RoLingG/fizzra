@@ -128,7 +128,7 @@ func (a *TrivyAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		actx.Log.Debug("trivy config exited non-zero", "err", runErr)
 	}
 
-	data, readErr := os.ReadFile(reportPath)
+	data, readErr := readFileInDir(tmpDir, "trivy-config.json")
 	if readErr != nil {
 		if runErr != nil {
 			return nil, fmt.Errorf("trivy failed: %w", runErr)
@@ -189,7 +189,7 @@ func looksLikeKubernetesManifest(absPath string) bool {
 	if absPath == "" {
 		return false
 	}
-	f, err := os.Open(absPath)
+	f, err := openResolvedFile(absPath)
 	if err != nil {
 		return false
 	}

@@ -149,7 +149,7 @@ class Soda {
   }
 
   private clamp01(v: number): number {
-    return v < 0 ? 0 : v > 1 ? 1 : v
+    return Math.min(1, Math.max(0, v))
   }
 
   private draw(now: number): void {
@@ -178,7 +178,7 @@ class Soda {
     }
 
     /* 收尾时让后两层随推进收窄，否则它们的右缘会停在按钮里露出灰斑 */
-    const catchUp = 1 - Math.pow(this.progress, 0.6)
+    const catchUp = 1 - this.progress ** 0.6
 
     for (const band of bands) {
       // band 越大越靠前，偏移也越大，catchUp 到 0 时三层完全重合
@@ -236,7 +236,7 @@ class Soda {
 
       // 收尾时向右上飘出，乘方让前半段几乎不动、后半段加速
       if (this.fadeOut < 1) {
-        const pushed = Math.pow(1 - this.fadeOut, 2)
+        const pushed = (1 - this.fadeOut) ** 2
         b.x += pushed * 4.6
         b.y -= pushed * 1.6
       } else {

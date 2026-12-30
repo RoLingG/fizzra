@@ -1122,12 +1122,18 @@ func (s *Server) projectSourceRoot(project *model.Project) string {
 //
 // 防御三类越界：相对路径穿越（..）、符号链接逃逸项目根目录、读取 .env/私钥或项目显式忽略文件
 func readSafeSourceContext(projectRoot, relFile string, targetLine, contextLines int, extraIgnores []string) *sourceContext {
-	realFile, notice := resolveSafeSourceFile(projectRoot, relFile, extraIgnores)
+	realRoot, relOS, notice := resolveSafeSourceFile(projectRoot, relFile, extraIgnores)
 	if notice != "" {
 		return &sourceContext{TargetLine: targetLine, Notice: notice}
 	}
 
-	info, err := os.Stat(realFile)
+	root, err := os.OpenRoot(realRoot)
+	if err != nil {
+		return &sourceContext{TargetLine: targetLine, Notice: "project root is not accessible"}
+	}
+	defer func() { _ = root.Close() }()
+
+	info, err := root.Stat(relOS)
 	if err != nil || info.IsDir() {
 		return &sourceContext{TargetLine: targetLine, Notice: "source path is not a regular file"}
 	}
@@ -1135,44 +1141,44 @@ func readSafeSourceContext(projectRoot, relFile string, targetLine, contextLines
 		return &sourceContext{TargetLine: targetLine, Truncated: true, Notice: "file exceeds 2 MiB context limit"}
 	}
 
-	content, err := os.ReadFile(realFile)
+	content, err := root.ReadFile(relOS)
 	if err != nil {
 		return &sourceContext{TargetLine: targetLine, Notice: "failed to read source file"}
 	}
 	return formatSourceWindow(string(content), targetLine, contextLines)
 }
 
-func resolveSafeSourceFile(projectRoot, relFile string, extraIgnores []string) (string, string) {
+func resolveSafeSourceFile(projectRoot, relFile string, extraIgnores []string) (string, string, string) {
 	normRel, ok := sanitizeRelPath(relFile)
 	if !ok {
-		return "", "file path rejected: must stay within project root"
+		return "", "", "file path rejected: must stay within project root"
 	}
 	if isSensitiveFile(normRel) {
-		return "", "source context omitted for sensitive secret/env file"
+		return "", "", "source context omitted for sensitive secret/env file"
 	}
 	if isExplicitlyIgnored(normRel, extraIgnores) {
-		return "", "source context omitted: file matches project ignorePaths"
+		return "", "", "source context omitted: file matches project ignorePaths"
 	}
 
 	absRoot, err := filepath.Abs(projectRoot)
 	if err != nil {
-		return "", "could not resolve project root"
+		return "", "", "could not resolve project root"
 	}
 	realRoot, err := filepath.EvalSymlinks(absRoot)
 	if err != nil {
-		return "", "project root is not accessible"
+		return "", "", "project root is not accessible"
 	}
 
 	candidate := filepath.Join(realRoot, filepath.FromSlash(normRel))
 	realFile, err := filepath.EvalSymlinks(candidate)
 	if err != nil {
-		return "", "source file not found on disk"
+		return "", "", "source file not found on disk"
 	}
 	relCheck, err := filepath.Rel(realRoot, realFile)
 	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) || filepath.IsAbs(relCheck) {
-		return "", "file path rejected: symlink escapes project root"
+		return "", "", "file path rejected: symlink escapes project root"
 	}
-	return realFile, ""
+	return realRoot, relCheck, ""
 }
 
 func formatSourceWindow(content string, targetLine, contextLines int) *sourceContext {

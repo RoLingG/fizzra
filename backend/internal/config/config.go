@@ -374,7 +374,7 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	if resolved != "" {
-		raw, err := os.ReadFile(resolved)
+		raw, err := readConfigFile(resolved)
 		if err != nil {
 			return nil, fmt.Errorf("read config %s: %w", resolved, err)
 		}
@@ -694,66 +694,70 @@ func IsSQLiteURIDSN(dsn string) bool {
 func (c *Config) normalizeScan(def ScanConfig) {
 	// 负数是被写坏的配置，要告警。0 表示「没写」，按零值填充，与 normalizeServer
 	// 对 Port == 0 的处理一致
-	if c.Scan.Concurrency < 0 {
-		c.warn("scan.concurrency", "%d must not be negative; using %d", c.Scan.Concurrency, def.Concurrency)
-	}
-	if c.Scan.Concurrency <= 0 {
-		c.Scan.Concurrency = def.Concurrency
-	}
+	c.Scan.Concurrency = c.normalizePositiveInt("scan.concurrency", c.Scan.Concurrency, def.Concurrency)
+	c.Scan.HeavyConcurrency = c.normalizePositiveInt("scan.heavyConcurrency", c.Scan.HeavyConcurrency, def.HeavyConcurrency)
+	c.Scan.Timeout = c.normalizePositiveDuration("scan.timeout", c.Scan.Timeout, def.Timeout)
+	c.Scan.PerToolTimeout = c.normalizePositiveDuration("scan.perToolTimeout", c.Scan.PerToolTimeout, def.PerToolTimeout)
+	c.Scan.MaxIssues = c.normalizePositiveInt("scan.maxIssues", c.Scan.MaxIssues, def.MaxIssues)
+	c.Scan.ToolDirs = normalizeToolDirs(c.Scan.ToolDirs)
+}
 
-	if c.Scan.HeavyConcurrency < 0 {
-		c.warn("scan.heavyConcurrency", "%d must not be negative; using %d", c.Scan.HeavyConcurrency, def.HeavyConcurrency)
+func (c *Config) normalizePositiveInt(field string, val, fallback int) int {
+	if val < 0 {
+		c.warn(field, "%d must not be negative; using %d", val, fallback)
 	}
-	if c.Scan.HeavyConcurrency <= 0 {
-		c.Scan.HeavyConcurrency = def.HeavyConcurrency
+	if val <= 0 {
+		return fallback
 	}
+	return val
+}
 
-	if c.Scan.Timeout < 0 {
-		c.warn("scan.timeout", "%s must not be negative; using %s", c.Scan.Timeout, def.Timeout)
+func (c *Config) normalizePositiveDuration(field string, val, fallback time.Duration) time.Duration {
+	if val < 0 {
+		c.warn(field, "%s must not be negative; using %s", val, fallback)
 	}
-	if c.Scan.Timeout <= 0 {
-		c.Scan.Timeout = def.Timeout
+	if val <= 0 {
+		return fallback
 	}
+	return val
+}
 
-	if c.Scan.PerToolTimeout < 0 {
-		c.warn("scan.perToolTimeout", "%s must not be negative; using %s", c.Scan.PerToolTimeout, def.PerToolTimeout)
+func normalizeToolDirs(dirs []string) []string {
+	if len(dirs) == 0 {
+		return dirs
 	}
-	if c.Scan.PerToolTimeout <= 0 {
-		c.Scan.PerToolTimeout = def.PerToolTimeout
-	}
-
-	if c.Scan.MaxIssues < 0 {
-		c.warn("scan.maxIssues", "%d must not be negative; using %d", c.Scan.MaxIssues, def.MaxIssues)
-	}
-	if c.Scan.MaxIssues <= 0 {
-		c.Scan.MaxIssues = def.MaxIssues
-	}
-
-	if len(c.Scan.ToolDirs) > 0 {
-		cleaned := make([]string, 0, len(c.Scan.ToolDirs))
-		seen := make(map[string]bool, len(c.Scan.ToolDirs))
-		for _, raw := range c.Scan.ToolDirs {
-			s := strings.TrimSpace(raw)
-			if s == "" {
-				continue
-			}
-			if s == "~" {
-				if home, err := os.UserHomeDir(); err == nil && home != "" {
-					s = home
-				}
-			} else if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
-				if home, err := os.UserHomeDir(); err == nil && home != "" {
-					s = filepath.Join(home, s[2:])
-				}
-			}
-			s = filepath.Clean(s)
-			if !seen[s] {
-				seen[s] = true
-				cleaned = append(cleaned, s)
-			}
+	cleaned := make([]string, 0, len(dirs))
+	seen := make(map[string]bool, len(dirs))
+	for _, raw := range dirs {
+		s := expandHomeDir(strings.TrimSpace(raw))
+		if s == "" {
+			continue
 		}
-		c.Scan.ToolDirs = cleaned
+		s = filepath.Clean(s)
+		if !seen[s] {
+			seen[s] = true
+			cleaned = append(cleaned, s)
+		}
 	}
+	return cleaned
+}
+
+func expandHomeDir(s string) string {
+	if s == "" {
+		return ""
+	}
+	if s == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return home
+		}
+		return s
+	}
+	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, s[2:])
+		}
+	}
+	return s
 }
 
 func (c *Config) normalizeQuality(def QualityConfig) {
@@ -808,4 +812,21 @@ func (c *Config) Addr() string {
 // 让用户以为设置已生效，因此整串必须是合法整数
 func parseStrictInt(s string) (int, error) {
 	return strconv.Atoi(strings.TrimSpace(s))
+}
+
+func readConfigFile(resolved string) ([]byte, error) {
+	abs, err := filepath.Abs(resolved)
+	if err != nil {
+		return nil, err
+	}
+	realPath, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(filepath.Dir(realPath))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(filepath.Base(realPath))
 }

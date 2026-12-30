@@ -249,13 +249,6 @@ func persistableModules(detected []model.ProjectModule) []model.ProjectModule {
 	return nil
 }
 
-// detectLanguageKind 根据目录里包含的清单文件猜测其生态与框架
-// 复用 analyzer.DetectProjectModules，确保 CLI 与 Web API 自动识别口径完全一致
-func detectLanguageKind(dir string) (language, kind string) {
-	language, kind, _ = analyzer.DetectProjectModules(dir)
-	return language, kind
-}
-
 func samePath(a, b string) bool {
 	ca, errA := filepath.Abs(a)
 	cb, errB := filepath.Abs(b)
@@ -423,7 +416,10 @@ func cmdScan(app *App, args []string) int {
 	case "sarif":
 		return target.sarif()
 	case "text", "":
-		printScanSummary(sess.project, sess.analysis, sess.issues, opts.Quiet)
+		if err := printScanSummary(sess.project, sess.analysis, sess.issues, opts.Quiet); err != nil {
+			fmt.Fprintf(os.Stderr, "write summary: %v\n", err)
+			return 1
+		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown format %q (use text, json, html or sarif)\n", opts.Format)
 		return 2
@@ -453,96 +449,117 @@ Examples:
   fizzra scan ./my-app --offline
   fizzra scan --project my-app --format json --output scan.json`
 
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (ew *errWriter) printf(format string, args ...any) {
+	if ew.err != nil {
+		return
+	}
+	_, ew.err = fmt.Fprintf(ew.w, format, args...)
+}
+
+func (ew *errWriter) println(args ...any) {
+	if ew.err != nil {
+		return
+	}
+	_, ew.err = fmt.Fprintln(ew.w, args...)
+}
+
 // printScanSummary 渲染人类可读的命令行输出
-func printScanSummary(project *model.Project, analysis *model.Analysis, issues []model.Issue, quiet bool) {
-	printScanSummaryTo(os.Stdout, project, analysis, issues, quiet)
+func printScanSummary(project *model.Project, analysis *model.Analysis, issues []model.Issue, quiet bool) error {
+	return printScanSummaryTo(os.Stdout, project, analysis, issues, quiet)
 }
 
 // printScanSummaryTo 让调用方指定目的地
 //
 // ci 在机读报告写往 stdout 时必须把摘要改投 stderr，否则 jq / SARIF 解析器
 // 看到的是被人类文案掺过的文档
-func printScanSummaryTo(w io.Writer, project *model.Project, analysis *model.Analysis, issues []model.Issue, quiet bool) {
+func printScanSummaryTo(w io.Writer, project *model.Project, analysis *model.Analysis, issues []model.Issue, quiet bool) error {
+	ew := &errWriter{w: w}
 	if !quiet {
-		fmt.Fprintf(w, "\n  %s\n", project.Name)
-		fmt.Fprintf(w, "  %s\n\n", strings.Repeat("─", utf8.RuneCountInString(project.Name)+2))
+		ew.printf("\n  %s\n", project.Name)
+		ew.printf("  %s\n\n", strings.Repeat("─", utf8.RuneCountInString(project.Name)+2))
 	}
 
 	if analysis.Incomplete {
-		printIncompleteBanner(w, analysis)
+		printIncompleteBanner(ew, analysis)
 	}
-	printScanStats(w, project, analysis)
+	printScanStats(ew, project, analysis)
 
 	if quiet || len(issues) == 0 {
 		if len(issues) == 0 {
-			fmt.Fprintf(w, "\n  No issues found.\n\n")
+			ew.printf("\n  No issues found.\n\n")
 		} else {
-			fmt.Fprintln(w)
+			ew.println()
 		}
-		return
+		return ew.err
 	}
-	printGroupedIssues(w, issues)
-	fmt.Fprintln(w)
+	printGroupedIssues(ew, issues)
+	ew.println()
+	return ew.err
 }
 
-func printIncompleteBanner(w io.Writer, analysis *model.Analysis) {
+func printIncompleteBanner(ew *errWriter, analysis *model.Analysis) {
 	if len(analysis.FailedAnalyzers) > 0 {
-		fmt.Fprintf(w, "  !! INCOMPLETE — %d analyzer(s) failed: %s\n",
+		ew.printf("  !! INCOMPLETE — %d analyzer(s) failed: %s\n",
 			len(analysis.FailedAnalyzers), strings.Join(analysis.FailedAnalyzers, ", "))
-		printReasons(w, analysis.FailedAnalyzers, analysis.FailureReasons)
+		printReasons(ew, analysis.FailedAnalyzers, analysis.FailureReasons)
 	}
 	if len(analysis.SkippedAnalyzers) > 0 {
-		fmt.Fprintf(w, "  !! INCOMPLETE — %d analyzer(s) skipped: %s\n",
+		ew.printf("  !! INCOMPLETE — %d analyzer(s) skipped: %s\n",
 			len(analysis.SkippedAnalyzers), strings.Join(analysis.SkippedAnalyzers, ", "))
-		printReasons(w, analysis.SkippedAnalyzers, analysis.SkipReasons)
+		printReasons(ew, analysis.SkippedAnalyzers, analysis.SkipReasons)
 	}
-	fmt.Fprintf(w, "     The score below is computed from partial results and understates\n")
-	fmt.Fprintf(w, "     the real issue count. Fix the failure and re-run before trusting it.\n\n")
+	ew.printf("     The score below is computed from partial results and understates\n")
+	ew.printf("     the real issue count. Fix the failure and re-run before trusting it.\n\n")
 }
 
-func printScanStats(w io.Writer, project *model.Project, analysis *model.Analysis) {
+func printScanStats(ew *errWriter, project *model.Project, analysis *model.Analysis) {
 	if modSummary := formatProjectModules(project.Modules); modSummary != "" {
-		fmt.Fprintf(w, "  Modules        %s\n", modSummary)
+		ew.printf("  Modules        %s\n", modSummary)
 	}
 	if analysis.Scope == model.ScopeChanged {
 		refSuffix := ""
 		if analysis.BaseRef != "" {
 			refSuffix = " vs " + analysis.BaseRef
 		}
-		fmt.Fprintf(w, "  Scope          changed (%d file(s)%s — optional; run full scan before merge)\n",
+		ew.printf("  Scope          changed (%d file(s)%s — optional; run full scan before merge)\n",
 			len(analysis.ChangedFiles), refSuffix)
 	}
 
 	score := analysis.Score
-	fmt.Fprintf(w, "  Score          %.1f/100  (%s)\n", score, quality.Grade(score))
-	fmt.Fprintf(w, "  Gate           %s\n", analysis.GateStatus)
+	ew.printf("  Score          %.1f/100  (%s)\n", score, quality.Grade(score))
+	ew.printf("  Gate           %s\n", analysis.GateStatus)
 	if analysis.GateReason != "" && analysis.GateStatus == model.GateFailed {
-		fmt.Fprintf(w, "                 %s\n", analysis.GateReason)
+		ew.printf("                 %s\n", analysis.GateReason)
 	}
-	fmt.Fprintf(w, "  Issues         %d total\n", analysis.TotalIssues)
-	fmt.Fprintf(w, "                 %d critical · %d error · %d warning · %d info\n",
+	ew.printf("  Issues         %d total\n", analysis.TotalIssues)
+	ew.printf("                 %d critical · %d error · %d warning · %d info\n",
 		analysis.CriticalIssues, analysis.ErrorIssues, analysis.WarningIssues, analysis.InfoIssues)
 
 	m := analysis.Metrics
 	if m.Files > 0 {
-		fmt.Fprintf(w, "  Code           %d files · %d lines (%d code)\n", m.Files, m.Lines, m.CodeLines)
+		ew.printf("  Code           %d files · %d lines (%d code)\n", m.Files, m.Lines, m.CodeLines)
 		if m.Functions > 0 {
-			fmt.Fprintf(w, "  Complexity     avg %.1f · worst %d\n", m.AvgComplexity, m.MaxComplexity)
+			ew.printf("  Complexity     avg %.1f · worst %d\n", m.AvgComplexity, m.MaxComplexity)
 		} else {
-			fmt.Fprintf(w, "  Complexity     not measured (no AST walker for this language)\n")
+			ew.printf("  Complexity     not measured (no AST walker for this language)\n")
 		}
-		fmt.Fprintf(w, "  Duplication    %.1f%%\n", m.Duplication)
+		ew.printf("  Duplication    %.1f%%\n", m.Duplication)
 		if m.Coverage > 0 {
-			fmt.Fprintf(w, "  Coverage       %.1f%%\n", m.Coverage)
+			ew.printf("  Coverage       %.1f%%\n", m.Coverage)
 		}
 	}
-	fmt.Fprintf(w, "  Duration       %s\n", time.Duration(analysis.DurationMS)*time.Millisecond)
+	ew.printf("  Duration       %s\n", time.Duration(analysis.DurationMS)*time.Millisecond)
 	if analysis.Error != "" {
-		fmt.Fprintf(w, "  Note           %s\n", analysis.Error)
+		ew.printf("  Note           %s\n", analysis.Error)
 	}
 }
 
-func printGroupedIssues(w io.Writer, issues []model.Issue) {
+func printGroupedIssues(ew *errWriter, issues []model.Issue) {
 	byFile := map[string][]model.Issue{}
 	for _, issue := range issues {
 		key := issue.File
@@ -562,28 +579,28 @@ func printGroupedIssues(w io.Writer, issues []model.Issue) {
 	shown := 0
 	for _, file := range files {
 		if shown >= maxFiles {
-			fmt.Fprintf(w, "\n  … and %d more file(s). Use --format json for the full list.\n\n", len(files)-shown)
+			ew.printf("\n  … and %d more file(s). Use --format json for the full list.\n\n", len(files)-shown)
 			break
 		}
 		shown++
-		printFileIssueGroup(w, file, byFile[file])
+		printFileIssueGroup(ew, file, byFile[file])
 	}
 }
 
-func printFileIssueGroup(w io.Writer, file string, fileIssues []model.Issue) {
-	fmt.Fprintf(w, "\n  %s\n", file)
+func printFileIssueGroup(ew *errWriter, file string, fileIssues []model.Issue) {
+	ew.printf("\n  %s\n", file)
 	const maxPerFile = 8
 	for i, issue := range fileIssues {
 		if i >= maxPerFile {
-			fmt.Fprintf(w, "      … %d more in this file\n", len(fileIssues)-maxPerFile)
+			ew.printf("      … %d more in this file\n", len(fileIssues)-maxPerFile)
 			break
 		}
 		loc := ""
 		if issue.Line > 0 {
 			loc = fmt.Sprintf(":%d", issue.Line)
 		}
-		fmt.Fprintf(w, "      %-8s %s%s  %s\n", severityTag(issue.Severity), file, loc, truncate(issue.Message, 78))
-		fmt.Fprintf(w, "               %s · %s\n", issue.Analyzer, issue.Rule)
+		ew.printf("      %-8s %s%s  %s\n", severityTag(issue.Severity), file, loc, truncate(issue.Message, 78))
+		ew.printf("               %s · %s\n", issue.Analyzer, issue.Rule)
 	}
 }
 
@@ -611,22 +628,22 @@ func formatProjectModules(modules []model.ProjectModule) string {
 //
 // 两个切片理论上同长，但这是个只读展示函数，让一次长度错位把整段摘要打成 panic
 // 不值得，所以两边都做越界保护
-func printReasons(w io.Writer, names, reasons []string) {
+func printReasons(ew *errWriter, names, reasons []string) {
 	for i, reason := range reasons {
 		if i >= 2 {
-			fmt.Fprintf(w, "     … and %d more\n", len(reasons)-2)
+			ew.printf("     … and %d more\n", len(reasons)-2)
 			break
 		}
 		if i >= len(names) {
-			fmt.Fprintf(w, "     %s\n", reason)
+			ew.printf("     %s\n", reason)
 			continue
 		}
 		// 跳过的原因在引擎里已经带了「名字: 」前缀，避免重复
 		if strings.HasPrefix(reason, names[i]+":") {
-			fmt.Fprintf(w, "     %s\n", reason)
+			ew.printf("     %s\n", reason)
 			continue
 		}
-		fmt.Fprintf(w, "     %s: %s\n", names[i], reason)
+		ew.printf("     %s: %s\n", names[i], reason)
 	}
 }
 
@@ -687,21 +704,33 @@ func cmdCI(app *App, args []string) int {
 		return code
 	}
 
-	printScanSummaryTo(summaryW, project, analysis, issues, opts.Quiet)
+	if err := printScanSummaryTo(summaryW, project, analysis, issues, opts.Quiet); err != nil {
+		fmt.Fprintf(os.Stderr, "write summary: %v\n", err)
+		return 1
+	}
+	ew := &errWriter{w: summaryW}
 	if ci.SkipGate {
-		fmt.Fprintln(summaryW, "  Gate disabled (--no-gate); exiting 0.")
+		ew.println("  Gate disabled (--no-gate); exiting 0.")
+		if ew.err != nil {
+			fmt.Fprintf(os.Stderr, "write summary: %v\n", ew.err)
+			return 1
+		}
 		return 0
 	}
 
 	gateResult := app.evaluateCIGate(ciGateInput{Project: project, Analysis: analysis, Issues: issues, Options: opts})
 	if analysis.Incomplete && gateResult.Passed {
-		applyCIIncompletePolicy(summaryW, analysis, ci, &gateResult)
+		applyCIIncompletePolicy(ew, analysis, ci, &gateResult)
 	}
 
-	fmt.Fprintf(summaryW, "  Result         %s\n", strings.ToUpper(gateResult.Status))
-	fmt.Fprintf(summaryW, "                 %s\n\n", gateResult.Reason)
-	fmt.Fprintf(summaryW, "fizzra-summary: project=%s score=%.1f gate=%s reason=%s\n",
+	ew.printf("  Result         %s\n", strings.ToUpper(gateResult.Status))
+	ew.printf("                 %s\n\n", gateResult.Reason)
+	ew.printf("fizzra-summary: project=%s score=%.1f gate=%s reason=%s\n",
 		project.Name, analysis.Score, gateResult.Status, summaryReasonKind(analysis, gateResult))
+	if ew.err != nil {
+		fmt.Fprintf(os.Stderr, "write summary: %v\n", ew.err)
+		return 1
+	}
 
 	if gateResult.Passed {
 		return 0
@@ -747,19 +776,19 @@ func emitCIReport(target reportTarget) int {
 	}
 }
 
-func applyCIIncompletePolicy(summaryW io.Writer, analysis *model.Analysis, ci ciConfig, gateResult *quality.GateResult) {
+func applyCIIncompletePolicy(ew *errWriter, analysis *model.Analysis, ci ciConfig, gateResult *quality.GateResult) {
 	switch {
 	case len(analysis.FailedAnalyzers) > 0:
 		gateResult.Passed = false
 		gateResult.Status = model.GateFailed
 		gateResult.Reason = incompleteReason(analysis)
 	case ci.AllowSkipped && len(analysis.SkippedAnalyzers) > 0 && analysis.AnalyzersCompleted > 0:
-		fmt.Fprintf(summaryW, "  Skipped        %d analyzer(s) had no tool installed and were not run: %s\n",
+		ew.printf("  Skipped        %d analyzer(s) had no tool installed and were not run: %s\n",
 			len(analysis.SkippedAnalyzers), strings.Join(analysis.SkippedAnalyzers, ", "))
 		if len(analysis.SkippedTools) > 0 {
-			fmt.Fprintf(summaryW, "                 Missing tools: %s\n", strings.Join(analysis.SkippedTools, ", "))
+			ew.printf("                 Missing tools: %s\n", strings.Join(analysis.SkippedTools, ", "))
 		}
-		fmt.Fprintf(summaryW, "                 Allowed by --allow-skipped; the score covers only the analyzers that ran.\n")
+		ew.printf("                 Allowed by --allow-skipped; the score covers only the analyzers that ran.\n")
 		gateResult.Reason = fmt.Sprintf(
 			"gate passed with %d analyzer(s) skipped for missing tools", len(analysis.SkippedAnalyzers))
 	default:

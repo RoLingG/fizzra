@@ -361,7 +361,7 @@ func (e *Engine) finishAnalysis(a *model.Analysis, projectID string, started tim
 }
 
 func (rs *runSession) indexFiles() error {
-	rootFileSet, err := analyzer.NewFileSetWithIgnores(rs.projectPath, rs.project.IgnorePaths)
+	rootFileSet, err := analyzer.NewFileSet(rs.projectPath, rs.project.IgnorePaths...)
 	if err != nil {
 		return fmt.Errorf("index project files: %w", err)
 	}

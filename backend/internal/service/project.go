@@ -161,37 +161,6 @@ func mustNew(r *analyzer.Registry, name string) []analyzer.Analyzer {
 	return out
 }
 
-// SetLanguage 更新项目的语言与框架
-//
-// 用于存储值与实际不符时，例如项目注册时还没有语言识别，或仓库后来才加上清单文件
-// 不更新的话过期值会一直生效，之后每次扫描都跑错分析器，或者一个都不跑
-func (s *Service) SetLanguage(ctx context.Context, id, language, kind string) (*model.Project, error) {
-	language, kind, err := normalizeLanguageKind(language, kind)
-	if err != nil {
-		return nil, err
-	}
-
-	project, err := s.Data.Projects().Get(id)
-	if err != nil {
-		return nil, err
-	}
-	if project.Language == language && project.Kind == kind {
-		return project, nil
-	}
-
-	// 固定到不适用于新语言的分析器会让扫描静默地什么都不做，所以清掉它，改用
-	// 默认集合
-	project.DefaultAnalyzers = nil
-	project.Language = language
-	project.Kind = kind
-	project.UpdatedAt = time.Now()
-
-	if err := s.Data.Projects().Update(project); err != nil {
-		return nil, err
-	}
-	return project, nil
-}
-
 // CreateProject 注册一个项目
 //
 // 项目需要一个代码来源，已存在的本地路径或仓库地址，后者在首次扫描时克隆到工作区
@@ -591,11 +560,6 @@ func (s *Service) ReorderProjects(ctx context.Context, ids []string) error {
 	return nil
 }
 
-// GetProject 按 ID 返回项目
-func (s *Service) GetProject(ctx context.Context, id string) (*model.Project, error) {
-	return s.Data.Projects().Get(id)
-}
-
 // ListProjects 返回所有项目，并附上各自最近一次分析的摘要
 func (s *Service) ListProjects(ctx context.Context) ([]ProjectSummary, error) {
 	projects, err := s.Data.Projects().List()
@@ -721,15 +685,6 @@ func (s *Service) ResolveProject(ctx context.Context, idOrName string) (*model.P
 		return nil, err
 	}
 	return p, nil
-}
-
-// AnalyzersFor 解析出某个项目要用的分析器集合
-func (s *Service) AnalyzersFor(p *model.Project) ([]analyzer.Analyzer, error) {
-	names := []string(p.DefaultAnalyzers)
-	if len(names) == 0 {
-		names = s.Cfg.ScanSnapshot().EnabledAnalyzers
-	}
-	return s.Registry.New(names)
 }
 
 // cleanIgnorePaths 规范化项目级自定义忽略路径：去首尾空白、统一斜杠、过滤空行与注释并保序去重

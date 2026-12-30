@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 系统页：服务端运行信息、离线开关、缓存说明，以及分析器/工具目录/缺失工具/CI 模板等子面板协调
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -36,6 +36,47 @@ const channelsRef = ref<InstanceType<typeof ToolChannelsPanel> | null>(null)
 
 const settingsAnalyzer = ref<AnalyzerReadiness | null>(null)
 const settingsOpen = ref(false)
+const copiedPathKey = ref('')
+let copyResetTimer: ReturnType<typeof setTimeout> | null = null
+
+const readyAnalyzerCount = computed(
+  () => (info.value?.analyzers ?? []).filter((item) => item.ready).length,
+)
+
+const totalAnalyzerCount = computed(() => info.value?.analyzers?.length ?? 0)
+
+const serverScanConfigText = computed(() => {
+  const cur = info.value
+  if (!cur) return ''
+  const concurrency = cur.scanConcurrency ?? cur.defaultConcurrency ?? 4
+  const minScore = cur.minScore ?? 70
+  if (cur.cpuCount && cur.cpuCount > 0) {
+    return t('system.serverScanConfigSummary', {
+      concurrency,
+      cpu: cur.cpuCount,
+      minScore,
+    })
+  }
+  return t('system.serverScanConfigSummaryNoCpu', { concurrency, minScore })
+})
+
+async function copyServerPath(key: string, value: string) {
+  if (!value) return
+  try {
+    await navigator.clipboard?.writeText(value)
+    copiedPathKey.value = key
+    if (copyResetTimer) clearTimeout(copyResetTimer)
+    copyResetTimer = setTimeout(() => {
+      copiedPathKey.value = ''
+    }, 1200)
+  } catch {
+    // 非安全上下文下剪贴板不可用时静默忽略
+  }
+}
+
+onBeforeUnmount(() => {
+  if (copyResetTimer) clearTimeout(copyResetTimer)
+})
 
 function openSettings(analyzer: AnalyzerReadiness) {
   settingsAnalyzer.value = analyzer
@@ -184,7 +225,7 @@ async function setOption(analyzerName: string, option: AnalyzerOption, enabled: 
   savingOption.value = name
   try {
     const next: Record<string, string> = {
-      ...(info.value?.analyzerOptions?.[analyzerName] ?? {}),
+      ...info.value?.analyzerOptions?.[analyzerName],
       [option.key]: enabled ? 'true' : 'false',
     }
     await systemStore.setAnalyzerOptions(analyzerName, next)
@@ -214,30 +255,98 @@ onMounted(async () => {
       <p class="page-sub">{{ t('system.intro') }}</p>
     </div>
     <template v-if="info">
-      <section class="card panel" v-reveal>
+      <section class="card panel server-card" v-reveal>
         <div class="panel-head-bar">
           <div class="panel-head-title">
             <h2 class="section-title">{{ t('system.server') }}</h2>
           </div>
         </div>
-        <dl class="kv">
-          <dt>{{ t('system.version') }}</dt>
-          <dd class="mono">{{ info.version }}</dd>
-          <dt>{{ t('system.mode') }}</dt>
-          <dd>{{ info.mode }}</dd>
-          <dt>{{ t('system.database') }}</dt>
-          <dd class="mono path">{{ info.database }}</dd>
-          <dt>{{ t('system.workspace') }}</dt>
-          <dd class="mono path">{{ info.workspace }}</dd>
-          <dt>{{ t('system.configFile') }}</dt>
-          <dd class="mono path">{{ info.configFile || t('system.builtinDefaults') }}</dd>
-          <dt>{{ t('system.projects') }}</dt>
-          <dd>{{ info.projectCount }}</dd>
-          <dt>{{ t('system.rules') }}</dt>
-          <dd>{{ info.ruleCount }}</dd>
-          <dt>{{ t('system.runningTasks') }}</dt>
-          <dd>{{ info.runningTasks }}</dd>
-        </dl>
+
+        <div class="server-strip">
+          <div class="server-stat">
+            <span class="server-stat-num mono">{{ info.projectCount }}</span>
+            <span class="server-stat-label">{{ t('system.serverStatProjects') }}</span>
+          </div>
+          <div class="server-stat">
+            <span class="server-stat-num mono">{{ info.ruleCount }}</span>
+            <span class="server-stat-label">{{ t('system.serverStatRules') }}</span>
+          </div>
+          <div class="server-stat">
+            <span class="server-stat-num mono">
+              {{ readyAnalyzerCount }}<span class="server-stat-sub">/ {{ totalAnalyzerCount }}</span>
+            </span>
+            <span class="server-stat-label">{{ t('system.serverStatAnalyzers') }}</span>
+          </div>
+          <div class="server-stat">
+            <span class="server-stat-num mono">{{ info.runningTasks }}</span>
+            <span class="server-stat-label">
+              <i v-if="info.runningTasks > 0" class="server-pulse-dot" aria-hidden="true" />
+              {{
+                info.runningTasks > 0
+                  ? t('system.serverStatTasksActive')
+                  : t('system.serverStatTasksIdle')
+              }}
+            </span>
+          </div>
+        </div>
+
+        <div class="server-details">
+          <div class="server-path-row">
+            <span class="server-path-label">{{ t('system.database') }}</span>
+            <span class="server-path-val">
+              <span class="mono server-path-text" :title="info.database">{{ info.database }}</span>
+              <button
+                type="button"
+                class="server-copy-btn"
+                :class="{ copied: copiedPathKey === 'db' }"
+                @click="copyServerPath('db', info.database)"
+              >
+                {{ copiedPathKey === 'db' ? t('system.copiedPath') : t('system.copyPath') }}
+              </button>
+            </span>
+          </div>
+
+          <div class="server-path-row">
+            <span class="server-path-label">{{ t('system.workspace') }}</span>
+            <span class="server-path-val">
+              <span class="mono server-path-text" :title="info.workspace">{{ info.workspace }}</span>
+              <button
+                type="button"
+                class="server-copy-btn"
+                :class="{ copied: copiedPathKey === 'ws' }"
+                @click="copyServerPath('ws', info.workspace)"
+              >
+                {{ copiedPathKey === 'ws' ? t('system.copiedPath') : t('system.copyPath') }}
+              </button>
+            </span>
+          </div>
+
+          <div class="server-path-row">
+            <span class="server-path-label">{{ t('system.configFile') }}</span>
+            <span class="server-path-val">
+              <span
+                class="mono server-path-text"
+                :title="info.configFile || t('system.builtinDefaults')"
+              >
+                {{ info.configFile || t('system.builtinDefaults') }}
+              </span>
+              <button
+                v-if="info.configFile"
+                type="button"
+                class="server-copy-btn"
+                :class="{ copied: copiedPathKey === 'cfg' }"
+                @click="copyServerPath('cfg', info.configFile)"
+              >
+                {{ copiedPathKey === 'cfg' ? t('system.copiedPath') : t('system.copyPath') }}
+              </button>
+            </span>
+          </div>
+
+          <div class="server-path-row">
+            <span class="server-path-label">{{ t('system.serverScanConfig') }}</span>
+            <span class="mono server-path-text muted">{{ serverScanConfigText }}</span>
+          </div>
+        </div>
       </section>
 
       <section class="card panel offline-card" v-reveal>
@@ -378,25 +487,167 @@ onMounted(async () => {
   margin-bottom: var(--s-xs);
 }
 
-.kv {
+.server-strip {
   display: grid;
-  grid-template-columns: 160px 1fr;
-  gap: 7px 16px;
-  margin: 0;
-  font-size: 13px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: var(--s-md);
+  padding-bottom: var(--s-md);
+  border-bottom: 1px solid var(--border);
 }
 
-.kv dt {
+.server-stat {
+  padding: 2px 20px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.server-stat:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.server-stat-num {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.8px;
+  line-height: 1.15;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.server-stat-sub {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+.server-stat-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.server-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sev-ok);
+  display: inline-block;
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--sev-ok) 45%, transparent);
+  animation: serverPulse 1.8s infinite;
+}
+
+@keyframes serverPulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--sev-ok) 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.server-details {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 28px;
+}
+
+.server-path-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  transition: background-color 0.14s var(--ease-out);
+}
+
+.server-path-row:hover {
+  background: var(--bg-sunken);
+}
+
+.server-path-label {
+  font-size: 12.5px;
   color: var(--text-muted);
 }
 
-.kv dd {
-  margin: 0;
-  word-break: break-all;
+.server-path-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
-.path {
-  font-size: 12px;
+.server-path-text {
+  font-size: 12.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.server-copy-btn {
+  flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 0.15s var(--ease-out),
+    background-color 0.15s var(--ease-out),
+    color 0.15s var(--ease-out);
+}
+
+.server-path-row:hover .server-copy-btn,
+.server-copy-btn:focus-visible,
+.server-copy-btn.copied {
+  opacity: 1;
+}
+
+.server-copy-btn:hover {
+  background: var(--surface-card);
+  color: var(--text);
+}
+
+.server-copy-btn.copied {
+  color: var(--sev-ok);
+  background: var(--sev-ok-bg);
+}
+
+@media (max-width: 900px) {
+  .server-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 0;
+  }
+
+  .server-stat:nth-child(3) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .server-details {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .server-pulse-dot {
+    animation: none;
+  }
 }
 
 .sub {

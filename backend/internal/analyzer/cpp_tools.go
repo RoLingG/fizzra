@@ -109,7 +109,7 @@ func (a *CppcheckAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		return nil, runErr
 	}
 
-	data, err := os.ReadFile(outPath)
+	data, err := readFileInDir(tmpDir, "cppcheck-report.xml")
 	if err != nil {
 		if runErr != nil {
 			return nil, fmt.Errorf("cppcheck failed: %w", runErr)

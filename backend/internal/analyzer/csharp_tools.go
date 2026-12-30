@@ -123,7 +123,7 @@ func (a *RoslynatorAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) 
 		return nil, fmt.Errorf("roslynator failed: %w", runErr)
 	}
 
-	data, err := os.ReadFile(outPath)
+	data, err := readFileInDir(tmpDir, "roslynator-report.sarif")
 	if err != nil {
 		return nil, fmt.Errorf("read roslynator report: %w", err)
 	}

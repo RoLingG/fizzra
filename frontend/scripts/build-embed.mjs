@@ -43,14 +43,14 @@ function ensureDependencies() {
   if (hasNodeModules && expectedHash) {
     if (installedHash === expectedHash) return
     if (installedHash === '' && existsSync(resolve(nodeModulesDir, '.package-lock.json'))) {
-      writeFileSync(stampPath, expectedHash + '\n')
+      writeFileSync(stampPath, `${expectedHash}\n`)
       return
     }
   }
 
   console.log('[build-embed] installing frontend dependencies (npm ci)...')
   run('npm', ['ci'])
-  if (expectedHash) writeFileSync(stampPath, expectedHash + '\n')
+  if (expectedHash) writeFileSync(stampPath, `${expectedHash}\n`)
 }
 
 ensureDependencies()

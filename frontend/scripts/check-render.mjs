@@ -241,7 +241,7 @@ async function child(seed) {
 
   const entry = /assets\/(index-[A-Za-z0-9_-]+\.js)/.exec(html)?.[1]
   if (!entry) throw new Error('no entry chunk in index.html')
-  await import('file://' + join(DIST, 'assets', entry))
+  await import(`file://${join(DIST, 'assets', entry)}`)
   await new Promise((r) => setTimeout(r, 300))
 
   const out = {}
@@ -249,7 +249,7 @@ async function child(seed) {
     if (JSON.stringify(c.seed) !== JSON.stringify(seed)) continue
     out[i] = c.read(window)
   }
-  console.log('__RESULT__' + JSON.stringify(out))
+  console.log(`__RESULT__${JSON.stringify(out)}`)
 }
 
 // ---------------------------------------------------------------------------

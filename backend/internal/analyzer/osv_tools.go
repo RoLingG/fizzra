@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -524,8 +523,7 @@ func loadDirectNPMDeps(projectPath, sourceRel string, cache map[string]map[strin
 		return deps
 	}
 
-	manifestPath := filepath.Join(projectPath, dir, "package.json")
-	data, err := os.ReadFile(manifestPath)
+	data, err := readFileInDir(projectPath, filepath.Join(dir, "package.json"))
 	if err != nil {
 		cache[dir] = nil
 		return nil
@@ -572,8 +570,7 @@ func loadDirectComposerDeps(projectPath, sourceRel string, cache map[string]map[
 		return deps
 	}
 
-	manifestPath := filepath.Join(projectPath, dir, "composer.json")
-	data, err := os.ReadFile(manifestPath)
+	data, err := readFileInDir(projectPath, filepath.Join(dir, "composer.json"))
 	if err != nil {
 		cache[dir] = nil
 		return nil

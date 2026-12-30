@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -149,8 +148,7 @@ func (a *JscpdAnalyzer) AnalyzeWithContext(actx *Context) ([]Issue, error) {
 		return nil, runErr
 	}
 
-	reportPath := filepath.Join(tmpDir, "jscpd-report.json")
-	data, readErr := os.ReadFile(reportPath)
+	data, readErr := readFileInDir(tmpDir, "jscpd-report.json")
 	if readErr != nil {
 		if runErr != nil {
 			return nil, fmt.Errorf("jscpd failed: %w", runErr)

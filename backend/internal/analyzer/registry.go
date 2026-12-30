@@ -412,24 +412,6 @@ func readinessSortRank(a AnalyzerReadiness) int {
 	return 0
 }
 
-// ReadinessForLanguage 只返回对该语言有效的分析器的就绪情况
-//
-// Readiness 报的是「这台机器上装了哪些工具」，与项目无关。
-// 而一次扫描真正要跑的只是其中一部分，其他语言的工具在非对应语言项目上会被正常跳过，
-// 把两者混在一起，界面过多列出缺失工具，让真正缺的工具无法一眼看出
-//
-// 所以调用方在「扫描前这个项目缺什么」这个问题上应该用这个函数，而不是 Readiness
-func ReadinessForLanguage(registry *Registry, avail *Availability, lang string) []AnalyzerReadiness {
-	all := Readiness(registry, avail)
-	out := make([]AnalyzerReadiness, 0, len(all))
-	for _, item := range all {
-		if AppliesToLanguage(registry.byName(item.Name), lang) {
-			out = append(out, item)
-		}
-	}
-	return out
-}
-
 // ReadinessForProject 只返回对指定语言与框架有效的分析器的就绪情况
 func ReadinessForProject(registry *Registry, avail *Availability, lang, kind string) []AnalyzerReadiness {
 	all := Readiness(registry, avail)
