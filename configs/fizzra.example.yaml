@@ -35,9 +35,12 @@ workspace:
   root: ~/.fizzra/workspace
 
 scan:
-  # How many analyses run at the same time. Each one may spawn external
-  # linters in parallel, so keep this at or below your CPU core count.
-  concurrency: 2
+  # Max concurrent analyzers per scan. 0 = auto (clamp(NumCPU/2, 2, 8)).
+  # Also adjustable at runtime from the System page (persisted in SQLite).
+  concurrency: 0
+  # Max concurrent heavy compiler/runtime analyzers (Go compile/SSA tools and
+  # JVM/V8/whole-program compilers). 0 = auto (1 when <=4 threads, 2 otherwise).
+  heavyConcurrency: 0
   # Wall-clock budget for a whole analysis.
   timeout: 10m
   # Wall-clock budget for a single external tool invocation.

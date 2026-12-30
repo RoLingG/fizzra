@@ -2,17 +2,18 @@
 
 [![Go Version](https://img.shields.io/badge/Go-1.27.3-00ADD8.svg)](https://go.dev) [![License](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE) ![Release](https://img.shields.io/github/v/release/RoLingG/fizzra?style=flat&color=orange)
 
-面向多语言项目的轻量级代码质量审查工具。编排各语言成熟的 linter 与安全扫描器，统一解析结果并汇总成可解释的质量分，通过 Web 看板、命令行和 CI 三种方式呈现。内置 **34 个分析器**，覆盖 Go / Wails、Python、JavaScript / TypeScript、Rust、Java、C#、C / C++、PHP 八种生态，外加跨语言的密钥检测、Shell / Dockerfile / GitHub Actions 与离线 IaC 配置审计。面向个人与小团队，**没有集群、没有多租户、没有权限系统——一个二进制、一个 SQLite 文件、不需要任何外部服务**。
+面向多语言项目的轻量级代码质量审查工具。编排各语言成熟的 linter 与安全扫描器，统一解析结果并汇总成可解释的质量分，通过 Web 看板、命令行、CI 与 MCP（AI 编程助手协议）四种方式呈现。内置 **34 个分析器**，覆盖 Go / Wails、Python、JavaScript / TypeScript、Rust、Java、C#、C / C++、PHP 八种生态，外加跨语言的密钥检测、Shell / Dockerfile / GitHub Actions 与离线 IaC 配置审计。面向个人与小团队，**没有集群、没有多租户、没有权限系统——一个二进制、一个 SQLite 文件、不需要任何外部服务**。
 
 ## 特性
 
-- **多语言与全栈安全** —— 34 个内置分析器覆盖 8 种编程语言生态与跨语言安全 / 基础设施检查，按项目语言与框架自动选择
+- **多语言与 Monorepo 多模块** —— 34 个内置分析器覆盖 8 种编程语言生态与跨语言安全 / 基础设施检查，支持单项目多子目录多语言自动识别与模块分区扫描
+- **问题质量闭环与基线对比** —— 支持为问题标记「忽略 / 误报」并附带处理备注（跨复扫按指纹自动继承、评分与门禁实时重算），以及任意两次历史扫描的增量 Diff（新增 / 已修复 / 持续存在）
+- **全量权威 + 可选 Git 变更增量扫描** —— 全量扫描始终为默认权威门禁；支持 CLI（`--changed` / `--base`）、MCP 与 Web 一键只扫 Git 改动文件，结果独立隔离不污染全量主趋势
+- **AI 时代确定性质量裁判（MCP + 只读助手）** —— 内置纯 Go `fizzra mcp`（stdio）供 Claude Code / Codex / Cursor / GoLand AI 扫描与 `fizzra_verify` 闭环复验；Web 端提供**零 Token 离线项目级修复提示词（Prompt Pack）**与可选 BYOK 只读 AI 诊断（自动密钥脱敏、离线放行本机模型）
+- **分层并发防踩踏与热调资源占用** —— 单所有者调度器自动对 Go 编译类与 JVM/V8/整仓编译器分组限流并做 Go 模块单次 `GOCACHE` 预热，避免冷扫抢核踩踏与弱机 OOM；系统页支持「低占用 / 均衡 / 自定义」三档运行时热切换，历史页点击耗时可看逐分析器性能明细
 - **免 PATH 工具发现** —— 支持 `PATH`、`FIZZRA_TOOLS_DIR`、`fizzra` 同级 `tools/`、系统页自定义目录与项目本地目录多渠道自动发现，放好二进制点「重新探测」即时生效
-- **项目级扫描治理** —— 在项目详情「设置」页一站式切换框架、按分类自选分析器、忽略测试文件、按条目管理自定义忽略路径（带服务端目录浏览器）与配置质量门禁；同时统一尊重 `.gitignore`
-- **统一评分与质量门禁** —— 安全、缺陷风险、可维护性、复杂度、覆盖率五维加权；分数、严重度计数、复杂度任一不达标即失败，CI 里直接阻断合并
-- **三种出口** —— 看板（含实时 SSE 进度与中途取消）、CLI、SARIF 2.1.0（GitHub / GitLab 代码扫描内联标注）
-- **本地优先** —— 项目、扫描记录、问题、规则与运行设置全存本地 SQLite，除依赖漏洞库查询外不联网，并支持一键离线模式
-- **不假通过** —— 分析器异常或什么都没检查到的扫描会明确标为不完整并让门禁失败，而不是给个高分
+- **项目级扫描治理与不假通过** —— 统一尊重 `.gitignore`、支持忽略测试文件与自定义忽略路径；分析器异常或未真正检查代码时强制标为不完整并否决门禁，绝不假通过
+- **单二进制与精简 CLI 双轨构建** —— 默认完整单二进制内嵌 Vue 看板；另提供 `-tags noweb` 精简 CLI 二进制（`fizzra-cli-*`）供 CI 与纯命令行 / MCP 场景使用
 - **Wails 专项** —— 基于 Go AST 检查生命周期钩子滥用、事件风暴与绑定面设计，且对纯 Go 项目严格隔离零误报
 
 ## 快速开始
@@ -79,8 +80,9 @@ fizzra scan ./untrusted --analyzers custom,metrics,ruff,oxlint,gitleaks
 
 | 方式 | 产物 | 命令 |
 |---|---|---|
-| 完整版 | 带 Web UI 的单一二进制 | `go generate` 后 `go build` |
-| 仅 CLI | 无看板，扫描与门禁照常 | 直接 `go build` |
+| 完整版 | 带 Web UI 的单一二进制 | `go generate ./backend/internal/web/...` 后 `go build -o fizzra.exe ./backend/cmd/fizzra` |
+| 精简 CLI（推荐 CI / MCP） | `-tags noweb` 零前端嵌入，体积更小 | `go build -tags noweb -o fizzra-cli.exe ./backend/cmd/fizzra` |
+| 普通无看板编译 | 跳过 `go generate` 直接编译 | `go build -o fizzra.exe ./backend/cmd/fizzra` |
 
 因为 `go:embed` 快照的需求，`go generate` 必须优先执行，生成前端产物以满足后端编译要求。指令写在 [`backend/internal/web/embed.go`](backend/internal/web/embed.go) 里，也可以手动分步执行：
 
@@ -127,7 +129,7 @@ fizzra --config my.yaml serve   # 指定配置文件
 
 ---
 
-## 四种使用方式
+## 五种使用方式
 
 ### 1. Web UI 看板（主要方式）
 
@@ -138,19 +140,21 @@ fizzra serve
 | 页面 | 内容 |
 |---|---|
 | **Dashboard** | 总评分、问题分布、安全风险、覆盖率、评分趋势 |
-| **Projects** | 项目列表，注册 / 编辑 / 批量删除，触发与取消扫描，实时 SSE 进度 |
-| **Project Detail** | 五个标签页：问题（筛选 / 排序 / 分页 / 浮层详情抽屉）、概览、度量、历史记录、**设置**（扫描范围：忽略测试文件 / 框架切换 / 条目化自定义忽略路径与目录浏览；质量门禁；按分类自选分析器与实时就绪态） |
-| **Rules** | 全部规则，可开关、改等级、编写与校验自定义规则 |
-| **System** | 34 个分析器就绪态与选项抽屉、多渠道免 PATH 发现说明、可视化自定义工具目录与热重探、离线模式、CI 配置模板（运行期改动均持久化到 SQLite） |
+| **Projects** | 项目列表，注册 / 编辑 / 拖拽排序 / 批量删除，触发与取消扫描，实时 SSE 进度 |
+| **Project Detail** | 六个标签页：**问题**（待处理 / 忽略与误报分段切换、筛选排序、右侧详情抽屉、一键复制修复指令）、**概览**（含各分析器耗时条与较上次增减）、**度量**、**历史记录**（点击耗时看明细弹窗、对比上次或任选 2 条做基线 Diff、按行导出报告）、**AI 诊断**（零 Token 项目级修复提示词 + 可选 BYOK 异步深度提炼）、**设置**（多语言模块与框架切换 / 扫描过滤 / 质量门禁 / 按分类自选分析器） |
+| **Rules** | 宽屏双栏规则工作台，支持开关、改等级、编写与校验自定义规则 |
+| **System** | 34 个分析器就绪态与选项抽屉、**扫描并发与资源占用（低占用 / 均衡 / 自定义三档热切换）**、**AI 模型配置（BYOK，密钥不回传明文）**、多渠道免 PATH 发现说明、可视化自定义工具目录与热重探、离线模式、CI 配置模板（运行期改动均持久化到 SQLite） |
 
-点击任意问题行打开视口浮层详情抽屉，可以查看问题源码片段、依赖链来源（直接 / 传递依赖）与**修复建议的 before/after 代码对比**（当底层工具提供机器可读替换文本时，目前为 `ruff` 与 `clippy`，以及所有内置自定义规则）。
+点击任意问题行（含历史 Diff 弹窗内）均可在右侧滑出详情抽屉，查看源码片段、依赖链来源（直接 / 传递依赖）、AI 单问题解读、**修复建议 before/after 对照**，并直接填写备注标记「忽略 / 误报」或「重新打开」。
 
 ### 2. 命令行扫描
 
 ```bash
-fizzra scan                              # 扫描当前目录
+fizzra scan                              # 全量扫描当前目录（默认权威模式）
 fizzra scan ./my-project                 # 扫描指定目录
 fizzra scan --project my-app             # 扫描已注册的项目
+fizzra scan . --changed                  # 可选：仅扫当前 Git 工作区改动文件（不影响全量主评分）
+fizzra scan . --changed --base main      # 可选：仅扫相对 main 分支的改动文件
 fizzra scan ./app --analyzers custom,metrics,wails   # 只跑指定分析器
 ```
 
@@ -198,6 +202,22 @@ fizzra report --project my-app --format sarif --output fizzra.sarif
 | `html` | **单文件自包含**，无 CDN、无网络依赖，可直接打印或作为 CI 制品 |
 | `sarif` | SARIF 2.1.0，GitHub / GitLab 代码扫描内联标注 |
 
+### 5. MCP 协议接入 AI 编程助手（确定性质量裁判）
+
+```bash
+fizzra mcp    # stdio JSON-RPC 2.0 MCP Server（可直接接入 Claude Code / Codex / Cursor / GoLand）
+```
+
+暴露 5 个只读/确定性工具与 1 条标准修复闭环 Prompt，让外部 Coding Agent 负责改代码、Fizzra 负责客观裁判与复验：
+
+| 工具 | 作用 |
+|---|---|
+| `fizzra_scan` | 触发全量或可选 Git 变更（`changedOnly` / `baseRef`）扫描并返回评分与门禁摘要 |
+| `fizzra_list_issues` | 按严重度、分析器、文件与状态（含忽略/误报备注）分页检索问题 |
+| `fizzra_get_issue` | 获取单条问题详情、脱敏后的源码上下文与修复建议 |
+| `fizzra_verify` | AI 改完代码后复扫，核验目标指纹是否消除且未引入新问题 |
+| `fizzra_gate_status` | 查询最新全量扫描评分、门禁缺口与未通过条件 |
+
 ### 全部命令
 
 ```bash
@@ -206,8 +226,9 @@ fizzra help
 
 ```text
 serve                 启动 Web 看板和 API
-scan [路径|项目]       扫描并打印摘要
+scan [路径|项目]       扫描并打印摘要（支持 --changed / --base 可选增量）
 ci [路径|项目]         扫描，门禁失败时返回非 0
+mcp                   启动 stdio MCP Server 供 AI 编程助手调用
 report [路径|项目]     生成 JSON / HTML / SARIF 报告
 rules                 规则列表 / 导出 / 校验
 projects              项目列表
@@ -215,7 +236,7 @@ analyzers             分析器可用性
 version               版本
 ```
 
-通用参数：`--project` `--format` `--output` `--analyzers` `--min-score` `--fail-on` `--timeout` `--offline` `--quiet` `--lang`
+通用参数：`--project` `--format` `--output` `--analyzers` `--changed` `--base` `--min-score` `--fail-on` `--timeout` `--offline` `--quiet` `--lang`
 
 每个参数的作用、适用命令、环境变量与组合示例见 **[guide/cli.md](guide/cli.md)**。
 
@@ -272,7 +293,11 @@ Fizzra 内置**统一多渠道免 PATH 工具发现**，不改系统环境变量
 
 ## 测试
 
-`go test -race ./backend/...` 跑后端全量竞态测试，前端可在 `frontend/` 下运行 `npm run verify`。完整的验收流程、自扫描验证与「假通过」回归检查见 **[guide/development.md](guide/development.md)**。
+- 核心黑盒 CI 套件（覆盖存储事务、评分门禁、忽略继承、Diff、增量隔离、分层并发调度器、API 脱敏/并发契约、MCP 全链路与 AI 离线守卫）：`go test -race ./backend/test/...`
+- 本地全量 Go 竞态测试：`go test -race ./backend/...`
+- 前端校验（双语键对齐、TypeScript、构建、挂载冒烟与主题覆盖）：`npm --prefix frontend run verify`
+
+完整的验收流程、自扫描验证与「假通过」回归检查见 **[guide/development.md](guide/development.md)**。
 
 ---
 
@@ -280,7 +305,7 @@ Fizzra 内置**统一多渠道免 PATH 工具发现**，不改系统环境变量
 
 Fizzra 会按顺序查找：`./fizzra.yaml` → `~/.fizzra/config.yaml`。
 
-完整带注释的示例见 [`configs/fizzra.example.yaml`](configs/fizzra.example.yaml)。仓库根目录的 `fizzra.yaml` 是本地配置，不入库。在 Web **System 页面**修改的离线开关、自定义工具目录与分析器选项会自动持久化到 SQLite，重启后保留。
+完整带注释的示例见 [`configs/fizzra.example.yaml`](configs/fizzra.example.yaml)。仓库根目录的 `fizzra.yaml` 是本地配置，不入库。在 Web **System 页面**修改的离线开关、扫描并发档位、自定义工具目录、AI 模型配置与分析器选项会自动持久化到 SQLite，重启后保留。
 
 ```yaml
 server:
@@ -292,10 +317,11 @@ database:
   dsn: ~/.fizzra/fizzra.db
 
 scan:
-  concurrency: 2      # 并发分析数，不超过 CPU 核心数
+  concurrency: 0      # 0 = 按宿主机线程数自适应（clamp(NumCPU/2, 2, 8)）；也可在系统页热切换
+  heavyConcurrency: 0 # 0 = 重型编译/JVM/V8 资源组自适应（≤4 线程=1，>4 线程=2）
   timeout: 10m        # 单次分析总预算
   perToolTimeout: 3m  # 单个外部工具的预算
-  offline: false      # true = 禁止分析器联网，见 guide/analyzers.md
+  offline: false      # true = 禁止分析器联网（AI 助手放行 localhost），见 guide/analyzers.md
   # 额外的本地工具目录（支持 ~ 与最多 3 层解压子目录）
   # toolDirs:
   #   - ~/fizzra-tools
@@ -436,7 +462,7 @@ fizzra ci . --format sarif --output fizzra.sarif --fail-on critical,error
 
 现成模板与 Composite Action 都在仓库中：
 
-- [`action.yml`](action.yml) —— 3 行接入 GitHub Actions，自动下载对应平台二进制、跑扫描、打包 SARIF / JSON / HTML 制品并上传代码扫描标注
+- [`action.yml`](action.yml) —— 3 行接入 GitHub Actions，自动优先下载轻量 `fizzra-cli-*`（兼容旧 tag 自动回退完整包）、跑扫描、打包 SARIF / JSON / HTML 制品并上传代码扫描标注
 - [`deploy/github-actions.yml`](deploy/github-actions.yml) —— 开箱可复制的完整工作流模板，按语言分成独立区块，保留自己需要的语言、删掉其余即可
 - [`deploy/gitlab-ci.yml`](deploy/gitlab-ci.yml) —— GitLab CI 模板，含一个不阻断的 MR 咨询任务
 
@@ -456,7 +482,7 @@ fizzra ci . --format sarif --output fizzra.sarif --fail-on critical,error
     go install golang.org/x/vuln/cmd/govulncheck@latest
     echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-- uses: RoLingG/fizzra@v0.2.0
+- uses: RoLingG/fizzra@v0.5.0
   with:
     fail-on: critical,error
     reports: sarif,html
